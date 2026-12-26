@@ -17,6 +17,12 @@ export function clearToken() {
   window.localStorage.removeItem(TOKEN_KEY);
 }
 
+export class RequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export async function authFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers || {});
   const token = getToken();
@@ -33,7 +39,8 @@ export async function authFetch(path: string, init: RequestInit = {}): Promise<R
         : err instanceof Error
           ? err.message
           : "Network error";
-    throw new Error(hint);
+    if (init.signal?.aborted) throw init.signal.reason;
+    throw new RequestError(hint, 0);
   }
 }
 
@@ -49,7 +56,7 @@ export async function authJson<T>(path: string, init: RequestInit = {}): Promise
     } catch {
       /* ignore */
     }
-    throw new Error(detail || `Request failed (${res.status})`);
+    throw new RequestError(detail || `Request failed (${res.status})`, res.status);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

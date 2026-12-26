@@ -9,15 +9,20 @@ import { Badge } from "@/components/ui/Badge";
 import { cn } from "@/lib/utils";
 import type { RoundQuestion } from "@/lib/types";
 import { stopSpeechPlayback } from "@/lib/opponentSpeech";
+import { LiveCaptions, useLiveCaptions } from "@/components/shared/LiveCaptions";
+import { openResponseStream, recordResponse, type ResponseRecorder } from "@/lib/recordResponse";
 
 export interface RecordingSubmitPayload {
   audioBlob: Blob;
   videoBlob?: Blob | null;
   transcript?: string;
+  /** Browser-only preview for the waiting screen, never used for scoring. */
+  liveTranscript?: string;
 }
 
 export function RecordingPanel({
   question,
+  language,
   onSubmit,
 }: {
   question: RoundQuestion;
@@ -26,9 +31,8 @@ export function RecordingPanel({
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const finishingRef = useRef(false);
+  const mediaRecorderRef = useRef<ResponseRecorder | null>(null);
+  const captions = useLiveCaptions(language);
   const attachedVideo = useCallback((node: HTMLVideoElement | null) => {
     videoRef.current = node;
     if (node && streamRef.current) { node.srcObject = streamRef.current; void node.play().catch(() => {}); }
@@ -45,48 +49,24 @@ export function RecordingPanel({
   useEffect(() => {
     let cancelled = false;
 
-    const startCamera = async () => {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = stream;
-        setMicrophoneReady(true);
-        if (videoRef.current) videoRef.current.srcObject = stream;
-        setCameraState("live");
-      } catch {
-        try {
-          const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true });
-          if (cancelled) {
-            audioOnly.getTracks().forEach((t) => t.stop());
-            return;
-          }
-          streamRef.current = audioOnly;
-          setMicrophoneReady(true);
-          setCameraState("unavailable");
-        } catch {
-          if (!cancelled) { setCameraState("unavailable"); setError("Microphone permission is required. Allow access in your browser and reload this page."); }
-        }
+    openResponseStream(() => cancelled).then((stream) => {
+      if (cancelled) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
       }
-    };
-
-    if (typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function") {
-      void startCamera();
-    } else {
+      streamRef.current = stream;
+      setMicrophoneReady(true);
+      if (videoRef.current) videoRef.current.srcObject = stream;
+      setCameraState(stream.getVideoTracks().length ? "live" : "unavailable");
+    }).catch((err) => {
+      if (cancelled) return;
       setCameraState("unavailable");
-      setError("Microphone recording requires a supported browser on HTTPS or localhost.");
-    }
+      setError(err instanceof Error ? err.message : "Microphone unavailable.");
+    });
 
     return () => {
       cancelled = true;
-      if (mediaRecorderRef.current) {
-        mediaRecorderRef.current.onstop = null;
-        mediaRecorderRef.current.onerror = null;
-        mediaRecorderRef.current.ondataavailable = null;
-        if (mediaRecorderRef.current.state === "recording") mediaRecorderRef.current.stop();
-      }
+      mediaRecorderRef.current?.dispose();
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     };
@@ -99,96 +79,41 @@ export function RecordingPanel({
   }, [cameraState]);
 
   function finishRecording() {
-    if (finishingRef.current) return;
-    finishingRef.current = true;
-    const recorder = mediaRecorderRef.current;
-    if (!recorder || recorder.state === "inactive") {
-      finishingRef.current = false; setPhase("ready"); setError("No active recording. Please record your answer again.");
-      return;
-    }
-    recorder.onstop = () => {
-      const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
-      if (blob.size < 200) { setPhase("ready"); setError("The recording is empty. Please try again."); return; }
-      setAudioBlob(blob);
-      if (cameraState === "live" && blob.type.startsWith("video/")) setVideoBlob(blob);
-      setPhase("recorded");
-    };
-    recorder.stop();
-  }
-
-  function pickRecorderMime(hasVideo: boolean): string | undefined {
-    const candidates = hasVideo
-      ? [
-          "video/webm;codecs=vp8,opus",
-          "video/webm;codecs=vp9,opus",
-          "video/webm",
-          "video/mp4",
-          "audio/webm;codecs=opus",
-          "audio/webm",
-          "audio/mp4",
-        ]
-      : ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
-    for (const mime of candidates) {
-      if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(mime)) return mime;
-    }
-    return undefined;
+    captions.stop();
+    mediaRecorderRef.current?.stop();
   }
 
   function startRecording() {
-    if (mediaRecorderRef.current?.state === "recording") return;
+    if (mediaRecorderRef.current) return;
     stopSpeechPlayback();
     setError(null);
-    finishingRef.current = false;
     setSecondsLeft(question.timeLimitSeconds ?? 0);
     setAudioBlob(null);
     setVideoBlob(null);
-    chunksRef.current = [];
-
     const stream = streamRef.current;
-    if (!stream || !stream.getAudioTracks().some((track) => track.readyState === "live")) {
+    if (!stream) {
       setError("Microphone unavailable. Allow microphone access and try again.");
       return;
     }
-
-    // Ensure mic tracks are live (preview may leave them muted on some browsers).
-    stream.getAudioTracks().forEach((t) => {
-      t.enabled = true;
-    });
-
-    // Audio-only stream for MediaRecorder — mixing video+audio tracks with an
-    // audio/* mimeType often throws "error starting the MediaRecorder" in Chrome.
-    const audioOnly = new MediaStream(stream.getAudioTracks());
-    const mime = pickRecorderMime(stream.getVideoTracks().length > 0);
-
-    const tryStart = (source: MediaStream, mimeType?: string) => {
-      const recorder = mimeType ? new MediaRecorder(source, { mimeType }) : new MediaRecorder(source);
-      mediaRecorderRef.current = recorder;
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      recorder.onerror = () => {
-        setError("Recording failed. Please record your response again.");
-        setAudioBlob(null); setVideoBlob(null); setPhase("ready");
-      };
-      recorder.start(250);
-      setPhase("recording");
-    };
-
+    stream.getAudioTracks().forEach((track) => { track.enabled = true; });
     try {
-      tryStart(stream.getVideoTracks().length && mime?.startsWith("video/") ? stream : audioOnly, mime);
-    } catch {
-      try {
-        // Retry with browser default mime on audio-only stream
-        tryStart(audioOnly, undefined);
-      } catch {
-        try {
-          // Last resort: full A/V stream + video mime
-          tryStart(stream, pickRecorderMime(true));
-        } catch (err) {
-          setPhase("ready");
-          setError(err instanceof Error ? err.message : "Recorder failed. Please retry.");
-        }
-      }
+      mediaRecorderRef.current = recordResponse(stream, (media) => {
+        captions.stop();
+        mediaRecorderRef.current = null;
+        setAudioBlob(media.audioBlob);
+        setVideoBlob(media.videoBlob);
+        setPhase("recorded");
+      }, (message) => {
+        captions.stop();
+        mediaRecorderRef.current = null;
+        setError(message);
+        setPhase("ready");
+      });
+      captions.start(stream);
+      setPhase("recording");
+    } catch (err) {
+      setPhase("ready");
+      setError(err instanceof Error ? err.message : "Recording failed. Please retry.");
     }
   }
 
@@ -287,19 +212,9 @@ export function RecordingPanel({
 
         <p className="font-display text-lg leading-snug text-ink sm:text-xl">{question.prompt}</p>
 
-        <div className="mt-4 flex-1 rounded-xl border border-line bg-paper p-3 sm:mt-5 sm:p-4">
-          <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted">
-            <Mic size={12} />
-            Response
-          </div>
-          <div className="min-h-[56px] text-sm leading-relaxed text-ink-soft sm:min-h-[64px]">
-            <>
-              {phase === "ready" && <span className="text-muted">Press start to record your response.</span>}
-              {phase === "recording" && <span>Recording… transcript arrives after analysis.</span>}
-              {phase === "recorded" && <span>Ready to submit your recorded response.</span>}
-            </>
-          </div>
-          {error && <p className="mt-2 text-xs text-rose-ink">{error}</p>}
+        <div className="mt-4 min-w-0 flex-1 rounded-xl border border-line bg-paper p-3 sm:mt-5 sm:p-4">
+          <LiveCaptions captions={captions} phase={phase} />
+          {error && <p role="alert" className="mt-2 text-sm text-rose-ink">{error}</p>}
         </div>
 
         <div className="mt-4 flex justify-end sm:mt-5">
@@ -330,6 +245,7 @@ export function RecordingPanel({
                     onSubmit({
                       audioBlob,
                       videoBlob,
+                      liveTranscript: captions.transcript || undefined,
                     })
                   }
                   className="w-full sm:w-auto"

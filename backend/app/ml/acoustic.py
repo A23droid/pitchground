@@ -8,6 +8,7 @@ import numpy as np
 from app.ml.types import AcousticSignals
 from app.storage.media import resolve_local_path
 from app.ml.speech_quality import lexical_words
+from app.ml.speech_events import MIN_PAUSE_SEC, pause_events
 
 logger = logging.getLogger(__name__)
 
@@ -50,21 +51,18 @@ class AcousticExtractor:
         if total_duration < 0.3:
             raise ValueError("The audio is missing, unreadable or too short for analysis.")
 
-        # Neural speech detection distinguishes speech from energy/noise. Keep original times.
+        # Decoder padding helps ASR but erases up to 400 ms from each measured gap.
+        # Measure the unpadded VAD intervals on the original audio timeline.
         from faster_whisper.vad import VadOptions, get_speech_timestamps
         spans = get_speech_timestamps(y, VadOptions(threshold=.35, min_speech_duration_ms=100,
-            min_silence_duration_ms=500, speech_pad_ms=200), sampling_rate=sr) if np.max(np.abs(y)) > 1e-5 else []
+            min_silence_duration_ms=int(MIN_PAUSE_SEC*1000), speech_pad_ms=0), sampling_rate=sr) if np.max(np.abs(y)) > 1e-5 else []
         intervals = np.array([[s["start"], s["end"]] for s in spans], dtype=int).reshape(-1, 2)
         speech_duration = float(sum((end - start) / sr for start, end in intervals)) if len(intervals) > 0 else 0.0
         silence_duration = max(0.0, total_duration - speech_duration)
         pause_ratio = round(min(1.0, silence_duration / max(total_duration, 1e-4)), 3)
 
-        # 2. Silence bursts >= 700 ms (hesitations)
-        silence_burst_count = 0
-        for i in range(len(intervals) - 1):
-            pause_len = (intervals[i + 1][0] - intervals[i][1]) / sr
-            if pause_len >= 0.70:
-                silence_burst_count += 1
+        pauses = pause_events(((start / sr, end / sr) for start, end in intervals), "vad")
+        silence_burst_count = sum(p.duration_sec >= 0.70 for p in pauses)
 
         # 3. Words Per Minute (WPM) calculated from actual transcribed words
         words = lexical_words(transcript_text)
@@ -97,6 +95,7 @@ class AcousticExtractor:
             silence_burst_count=silence_burst_count,
             duration_sec=total_duration,
             speech_duration_sec=speech_duration,
-            pause_count=max(0, len(intervals) - 1),
+            pause_count=len(pauses),
+            pause_events=pauses,
             response_latency_sec=float(intervals[0][0] / sr) if len(intervals) else None,
         ), None

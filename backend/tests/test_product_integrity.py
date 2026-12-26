@@ -434,7 +434,8 @@ def test_analysis_retry_reuses_transcript_and_updates_current_profile(client, he
     with SessionLocal() as db:
         attempt=Attempt(session_id=session["id"],role="baseline",audio_path="test-fixture.wav",prompt="Explain plant care")
         db.add(attempt);db.commit();aid=attempt.id
-    transcript=Transcript(text="Plants need water",language="en",segments=[TranscriptSegment(start_sec=0,end_sec=2,text="Plants need water",words=[TranscriptWord(word="Plants",start_sec=0,end_sec=.5)])])
+    speech="Plants need water to carry nutrients from roots into growing leaves."
+    transcript=Transcript(text=speech,language="en",segments=[TranscriptSegment(start_sec=0,end_sec=2,text=speech,words=[TranscriptWord(word="Plants",start_sec=0,end_sec=.5)])])
     bundle=SignalBundle(attempt_id=aid,transcript=transcript,acoustic=AcousticSignals(wpm=90,duration_sec=3,speech_duration_sec=2),language=LanguageSignals(),fused=FusedDimensions(fluency=.6),quality=QualityFlags(audio_ok=True),provenance={"source":"recorded_media"})
     with patch("app.orchestration.orchestrator.get_transcriber") as transcriber, patch("app.orchestration.orchestrator.get_analyzer") as analyzer:
         transcriber.return_value.transcribe.return_value=transcript

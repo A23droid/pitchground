@@ -5,17 +5,11 @@ from app.ml.acoustic import AcousticExtractor
 from app.ml.content import ContentEvaluator
 from app.ml.language import LanguageExtractor
 from app.ml.protocols import AttemptAnalyzerProtocol
-from app.ml.scoring_policy import load_policy
+from app.ml.scoring_policy import fluency_score, load_policy, weighted
 from app.ml.types import AnalysisConfig, AttemptMedia, FusedDimensions, QualityFlags, SignalBundle, Transcript
 from app.ml.vision import VisionExtractor
 from app.ml.speech_quality import validate_transcript, SPEECH_PIPELINE_VERSION
 from app.ml.fillers import FillerDetector
-
-
-def weighted(values, weights):
-    available=[(values[key],weight) for key,weight in weights.items() if values.get(key) is not None]
-    total=sum(weight for _,weight in available)
-    return round(sum(value*weight for value,weight in available)/total,3) if total else None
 
 
 class RealAnalyzer(AttemptAnalyzerProtocol):
@@ -54,9 +48,7 @@ class RealAnalyzer(AttemptAnalyzerProtocol):
         content=self.content.validate_answer(transcript.text,config.question_prompt,config.question_key_points,config.reference_answer,transcript.language)
         if content is None:
             raise LLMError("invalid_response", "answers")
-        fluency=weighted(dict(pace=min(1,acoustic.wpm/policy["pace_reference_wpm"]),
-                             continuity=1-acoustic.pause_ratio,
-                             fillers=max(0,1-filler_rate/policy["filler_reference_per_100_words"]) if filler_rate is not None else None),policy["fluency_weights"])
+        fluency=fluency_score(acoustic.wpm, acoustic.pause_ratio, filler_rate, policy)
         # Retain only observed terms. Natural stillness and absent hands are not failures.
         composure=max(0,1-acoustic.energy_var/policy["energy_variability_reference"])
         presence=weighted(dict(camera_orientation=1-visual.gaze_away if visual and visual.gaze_away is not None else None,

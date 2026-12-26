@@ -3,6 +3,21 @@ import json
 import os
 from pathlib import Path
 
+
+def weighted(values, weights):
+    available = [(values[key], weight) for key, weight in weights.items() if values.get(key) is not None]
+    total = sum(weight for _, weight in available)
+    return round(sum(value * weight for value, weight in available) / total, 3) if total else None
+
+
+def fluency_score(wpm, pause_ratio, filler_rate, policy):
+    return weighted({
+        "pace": min(1, wpm / policy["pace_reference_wpm"]),
+        "continuity": 1 - pause_ratio,
+        "fillers": max(0, 1 - filler_rate / policy["filler_reference_per_100_words"]) if filler_rate is not None else None,
+    }, policy["fluency_weights"])
+
+
 def load_policy() -> dict:
     path=Path(os.getenv("SCORING_POLICY_PATH", str(Path(__file__).with_name("scoring_policy.json"))))
     policy=json.loads(path.read_text(encoding="utf-8"))

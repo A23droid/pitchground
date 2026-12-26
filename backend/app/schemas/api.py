@@ -37,6 +37,7 @@ class SessionCreate(BaseModel):
 
 class AdvanceBody(BaseModel):
     from_phase: str
+    baseline_attempt_id: str | None = None
 
 
 class AttemptCreate(BaseModel):

@@ -42,7 +42,7 @@ def configure_scaling(session, endpoint):
             "Cooldown": 300, "StepAdjustments": [{"MetricIntervalLowerBound": 0, "ScalingAdjustment": 1}]})
     session.client("cloudwatch").put_metric_alarm(AlarmName=endpoint + "-wake",
         MetricName="HasBacklogWithoutCapacity", Namespace="AWS/SageMaker", Statistic="Average",
-        Dimensions=dimensions, Period=60, EvaluationPeriods=2, DatapointsToAlarm=2,
+        Dimensions=dimensions, Period=60, EvaluationPeriods=1, DatapointsToAlarm=1,
         Threshold=1, ComparisonOperator="GreaterThanOrEqualToThreshold", TreatMissingData="missing",
         AlarmActions=[wake["PolicyARN"]])
 

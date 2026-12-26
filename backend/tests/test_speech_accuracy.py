@@ -60,6 +60,23 @@ def test_bad_alignment_and_excessive_recognized_word_count_are_not_scored():
         validate_transcript(Transcript(text='valid words',words=[TranscriptWord(word=str(i),start_sec=0,end_sec=0) for i in range(12)]),5)
 
 
+def test_vad_break_timing_excludes_preroll_and_trailing_silence(tmp_path):
+    import numpy as np
+    import soundfile as sf
+    from app.ml.acoustic import AcousticExtractor
+    path = tmp_path / "alignment.wav"
+    sf.write(path, np.full(16000 * 6, .01, dtype=np.float32), 16000)
+    spans = [{"start": 16000, "end": 32000}, {"start": 40000, "end": 48000},
+             {"start": 64000, "end": 80000}]
+    with patch("faster_whisper.vad.get_speech_timestamps", return_value=spans) as vad:
+        acoustic, _ = AcousticExtractor().extract(str(path), "one two three")
+    assert vad.call_args.args[1].speech_pad_ms == 0
+    assert acoustic.pause_count == 2 and acoustic.silence_burst_count == 1
+    assert [(e.start_sec, e.end_sec, e.duration_sec, e.source) for e in acoustic.pause_events] == [
+        (2, 2.5, .5, "vad"), (3, 4, 1, "vad"),
+    ]
+
+
 def test_known_hallucinated_historical_metrics_are_excluded():
     from app.ml.types import SignalBundle, AcousticSignals, LanguageSignals, FusedDimensions, QualityFlags
     from app.services.verified_metrics import verified_bundle

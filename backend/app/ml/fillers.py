@@ -9,8 +9,7 @@ from threading import Lock
 import numpy as np
 from app.config import BASE_DIR
 from app.ml.types import FillerEvent, Transcript
-from app.ml.language import LanguageExtractor
-from app.ml.speech_quality import lexical_words
+from app.ml.speech_events import filler_summary, lexical_events, merge_evidence
 
 logger = logging.getLogger(__name__)
 POLICY = json.loads(Path(__file__).with_name("filler_policy.json").read_text(encoding="utf-8"))
@@ -64,37 +63,6 @@ def probabilities_to_events(probabilities, duration_sec: float, policy=POLICY) -
             for begin, end, values in merged if end-begin >= policy["min_duration_sec"] - 1e-8]
 
 
-def lexical_events(transcript: Transcript) -> list[FillerEvent]:
-    # Use actual word alignment to deduplicate audio detections already present in ASR.
-    if transcript.words:
-        parts=[]; positions=[]; cursor=0
-        for word in transcript.words:
-            parts.append(word.word)
-            positions.append((cursor,cursor+len(word.word),word))
-            cursor += len(word.word)+1
-        text=" ".join(parts)
-        events=[]
-        for match in LanguageExtractor._FILLERS.finditer(text):
-            words=[word for start,end,word in positions if end>match.start() and start<match.end()]
-            events.append(FillerEvent(start_sec=min(w.start_sec for w in words),end_sec=max(w.end_sec for w in words),
-                                      source="transcript",text=match.group()))
-        return events
-    return [FillerEvent(source="transcript",text=m.group()) for m in LanguageExtractor._FILLERS.finditer(transcript.text)]
-
-
-def merge_evidence(audio_events: list[FillerEvent], text_events: list[FillerEvent]) -> list[FillerEvent]:
-    events=[event.model_copy() for event in audio_events]
-    for lexical in text_events:
-        overlaps=[event for event in events if lexical.start_sec is not None and event.start_sec is not None
-                  and min(event.end_sec,lexical.end_sec)>max(event.start_sec,lexical.start_sec)]
-        if overlaps:
-            event=overlaps[0]
-            event.source="audio+transcript"
-            event.text=lexical.text
-        else: events.append(lexical)
-    return sorted(events,key=lambda e: e.start_sec if e.start_sec is not None else float("inf"))
-
-
 class FillerDetector:
     def detect(self, audio_path: str, transcript: Transcript) -> tuple[list[FillerEvent], dict]:
         text_events=lexical_events(transcript)
@@ -136,10 +104,7 @@ class FillerDetector:
 
     def apply(self, acoustic, audio_path: str, transcript: Transcript):
         events,metadata=self.detect(audio_path,transcript)
-        acoustic.lexical_filler_count=metadata["lexical_count"]
         acoustic.filler_events=events
-        acoustic.filler_detection=metadata
-        acoustic.filler_count=len(events) if metadata["status"]=="complete" else None
-        denominator=len(lexical_words(transcript.text))
-        acoustic.filler_rate=round(len(events)*100/denominator,2) if metadata["status"]=="complete" and denominator else None
+        for key, value in filler_summary(transcript, events, metadata).items():
+            setattr(acoustic, key, value)
         return acoustic

@@ -54,14 +54,14 @@ def _retry_seconds(value: str | None) -> int:
     return 60
 
 
-def chat_json(system: str, user: str, *, role: LLMRole = "coaching") -> dict[str, Any]:
+def chat_json(system: str, user: str, *, role: LLMRole = "coaching", temperature: float = 0.3) -> dict[str, Any]:
     cfg = settings_for(role)
     if not cfg.api_key: raise LLMError("not_configured", role)
     bucket = (cfg.base_url, cfg.model)
     with _lock:
         remaining = _cooldowns.get(bucket, 0)-time.monotonic()
     if remaining > 0: raise LLMError("rate_limited", role, max(1, int(remaining)+1))
-    payload = {"model": cfg.model, "temperature": 0.3,
+    payload = {"model": cfg.model, "temperature": temperature,
                "max_completion_tokens": cfg.max_tokens,
                "response_format": {"type": "json_object"},
                "messages": [{"role":"system","content":system},{"role":"user","content":user}]}

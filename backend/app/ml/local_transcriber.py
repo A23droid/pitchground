@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
 from threading import Lock
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 _MODEL_INSTANCE: Any = None
 _MODEL_KEY = None
 _MODEL_LOCK = Lock()
+_NON_SPEECH = re.compile(r"\[(?:music|noise|silence|applause|laughter|inaudible|background noise)\]", re.I)
 
 
 def get_whisper_model(model_size: str = "small", device: str = "cpu", compute_type: str = "int8"):
@@ -33,11 +35,7 @@ def get_whisper_model(model_size: str = "small", device: str = "cpu", compute_ty
 
 
 class LocalWhisperTranscriber(TranscriberProtocol):
-    """Local Faster-Whisper transcriber configured for verbatim output with speech disfluencies.
-    
-    Unsuppressed token lists and priming prompts encourage retaining audible
-    disfluencies; recall still requires validation on human recordings.
-    """
+    """Transcribe without priming filler words. Audio detection can supplement ASR omissions."""
 
     def __init__(self, model_size: str | None = None):
         self.model_size = model_size or os.getenv("WHISPER_MODEL", "small")
@@ -89,9 +87,10 @@ class LocalWhisperTranscriber(TranscriberProtocol):
             detected_lang = info.language or "unknown"
 
             for seg in segments_iter:
-                seg_text = seg.text.strip()
-                # Ignore Whisper non-speech bracketed tokens
-                if not seg_text or (seg_text.startswith("[") and seg_text.endswith("]")):
+                # Some recognizers bracket vocalized hesitations. Keep "[um]" and
+                # "[uh]" verbatim, filtering only explicit non-speech annotations.
+                seg_text = _NON_SPEECH.sub(" ", seg.text).strip()
+                if not seg_text:
                     continue
                 if getattr(seg, "avg_logprob", 0) < -1.2 and getattr(seg, "no_speech_prob", 0) > .6:
                     raise ValueError("Speech recognition is unreliable for this recording. Check the microphone and record again.")
@@ -100,8 +99,8 @@ class LocalWhisperTranscriber(TranscriberProtocol):
 
                 if hasattr(seg, "words") and seg.words:
                     for w in seg.words:
-                        w_text = w.word.strip()
-                        if w_text and not (w_text.startswith("[") and w_text.endswith("]")):
+                        w_text = _NON_SPEECH.sub(" ", w.word).strip()
+                        if w_text:
                             word_obj = TranscriptWord(
                                 word=w_text,
                                 start_sec=round(float(w.start), 2),

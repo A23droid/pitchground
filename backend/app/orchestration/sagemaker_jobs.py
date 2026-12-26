@@ -64,8 +64,12 @@ def refresh_attempt(db, session, attempt):
         except ValueError:
             result = {"status": "failed", "error": {"message": "The analysis result was invalid. Retry this recording.", "code": "invalid_result"}}
         else:
-            store_analysis_bundle(db, session, attempt, bundle)
-            return
+            from app.services.interview_result import ShortResponse
+            try:
+                store_analysis_bundle(db, session, attempt, bundle)
+                return
+            except ShortResponse as exc:
+                result = {"status": "failed", "error": {"message": str(exc), "code": "short_answer"}}
     error = result.get("error") or {"message": "Analysis failed. Please retry.", "code": "analysis_failed"}
     attempt.analysis_status = "failed"
     attempt.status = "failed"
