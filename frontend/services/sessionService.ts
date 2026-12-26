@@ -34,6 +34,7 @@ export interface SavedInterview {
   attempt_id: string;
   analysis_status: "pending" | "queued" | "failed" | "complete";
   pressure_id: string | null;
+  baseline_id: string | null;
   created_at: string;
 }
 
@@ -86,10 +87,11 @@ export async function getSession(sessionId: string): Promise<BackendSession> {
   return authJson<BackendSession>(`/v1/sessions/${sessionId}`, { cache: "no-store", signal: AbortSignal.timeout(60000) });
 }
 
-export async function advanceSession(sessionId: string, fromPhase: string): Promise<BackendSession> {
+export async function advanceSession(sessionId: string, fromPhase: string, baselineAttemptId?: string): Promise<BackendSession> {
   return authJson<BackendSession>(`/v1/sessions/${sessionId}/advance`, {
     method: "POST",
-    body: JSON.stringify({ from_phase: fromPhase }),
+    body: JSON.stringify({ from_phase: fromPhase, baseline_attempt_id: baselineAttemptId }),
+    signal: AbortSignal.timeout(120000),
   });
 }
 
@@ -129,7 +131,7 @@ export async function completeAttempt(sessionId: string, attemptId: string): Pro
 }
 
 export async function getAttempt(sessionId: string, attemptId: string, signal?: AbortSignal): Promise<any> {
-  const timeout = AbortSignal.timeout(45000);
+  const timeout = AbortSignal.timeout(110000);
   return authJson(`/v1/sessions/${sessionId}/attempts/${attemptId}`, {
     cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });

@@ -96,6 +96,7 @@ class LanguageSignals(BaseModel):
 
 
 class VisualSignals(BaseModel):
+    posture_stability: float | None = Field(default=None, ge=0, le=1)
     gaze_away: float | None = None
     head_down: float | None = None
     freeze_ratio: float | None = None
@@ -109,6 +110,8 @@ class VisualSignals(BaseModel):
 
 
 class ContentSignals(BaseModel):
+    clarity: float | None = Field(default=None, ge=0, le=1)
+    review: dict[str, Any] = Field(default_factory=dict)
     coverage: float | None = None
     specificity: float | None = None
     structure: float | None = Field(default=None, ge=0, le=1)

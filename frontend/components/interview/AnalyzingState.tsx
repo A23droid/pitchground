@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { Check, LoaderCircle, ArrowRight } from "lucide-react";
 import Link from "next/link";
 import type { AnalysisStep } from "@/services/analysisService";
-import { Card } from "@/components/ui/Card";
 import { buttonVariants } from "@/components/ui/Button";
 
 const titles: Record<AnalysisStep, string> = {
@@ -37,8 +36,17 @@ export function AnalyzingState({ stages, onDone, step, preview }: {
   const saved = step === "queued" || step === "reconnecting" || step === "finishing";
   const title = step ? titles[step] : stages[0]?.replace(/\.{3}$/, "") || "Analyzing your response";
   return (
-    <Card className="mx-auto w-full max-w-xl p-6 sm:p-8">
-      <div className="flex items-center justify-between gap-3">
+    <div className="mx-auto flex min-h-[50vh] w-full max-w-md flex-col items-center justify-center py-12 text-center">
+      <div aria-hidden className="relative mb-6 flex h-24 w-24 items-center justify-center">
+        {[0, 1, 2].map(i => (
+          <span key={i} className="absolute inset-0 rounded-full border border-lavender-ink/20 motion-safe:animate-ping"
+            style={{ animationDuration: "2.4s", animationDelay: `${i * 0.8}s` }} />
+        ))}
+        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-teal">
+          <span className="h-3 w-3 rounded-full bg-lavender motion-safe:animate-pulse" />
+        </span>
+      </div>
+      <div className="flex items-center justify-center gap-3">
         <span className="inline-flex items-center gap-2 rounded-full bg-teal-soft px-3 py-1.5 text-xs font-medium text-teal-ink">
           {saved ? <Check size={15} /> : <LoaderCircle size={15} className="animate-spin" />}
           {saved ? "Recording saved" : "In progress"}
@@ -56,7 +64,7 @@ export function AnalyzingState({ stages, onDone, step, preview }: {
         </p>
       </div>
       {preview && (
-        <div className="mt-5 rounded-2xl border border-line bg-paper p-4">
+        <div className="mt-5 w-full rounded-2xl border border-line bg-paper-raised p-4 text-left">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted">Live transcript preview</p>
           <p className="mt-2 max-h-52 overflow-y-auto whitespace-pre-wrap break-words text-base leading-relaxed text-ink">{preview}</p>
           <p className="mt-2 text-xs text-ink-soft">Your final transcript comes from the recording.</p>
@@ -72,6 +80,6 @@ export function AnalyzingState({ stages, onDone, step, preview }: {
           </Link>
         </div>
       )}
-    </Card>
+    </div>
   );
 }

@@ -4,12 +4,13 @@ from __future__ import annotations
 import math
 from bisect import bisect_left, bisect_right
 
-from app.ml.language import LanguageExtractor
-from app.ml.scoring_policy import fluency_score
+from app.ml.language import LanguageExtractor, language_evidence
+from app.ml.scoring_policy import fluency_score, load_policy
 from app.ml.speech_quality import lexical_words
-from app.ml.types import FillerEvent, PauseEvent, Transcript
+from app.ml.types import FillerEvent, PauseEvent, SignalBundle, Transcript
 
 MIN_PAUSE_SEC = 0.5  # Same minimum inter-speech silence as the recording VAD.
+LONG_PAUSE_SEC = 0.7  # Match the existing acoustic silence-burst definition.
 ALIGNMENT_VERSION = "timed-hesitations-v2"
 
 
@@ -85,32 +86,76 @@ def pause_events(spans, source: str) -> list[PauseEvent]:
     return events
 
 
-def align_worker_result(result: dict, operation: str) -> dict:
-    """Upgrade original SageMaker responses using their own timestamps and audio events."""
-    attempt = operation == "attempt"
-    acoustic = result.get("acoustic" if attempt else "metrics")
-    if not acoustic:
-        return result
+def _word_timing(transcript: Transcript, fillers: list[FillerEvent], recording_duration: float | None):
+    """Use first onset through final offset, including internal gaps but no preroll or tail."""
+    recognized = len(lexical_words(transcript.text))
+    words = [w for w in _words(transcript) if lexical_words(w.word)]
+    timed = [w for w in words if 0 <= w.start_sec < w.end_sec and math.isfinite(w.end_sec)
+             and (not recording_duration or w.end_sec <= recording_duration + .5)]
+    count = sum(len(lexical_words(w.word)) for w in timed)
+    if not words:
+        status = "missing"
+    elif count != recognized or len(words) != len(timed) or any(
+            a.start_sec > b.start_sec for a, b in zip(timed, timed[1:])):
+        status = "partial"
+    elif len(timed) < 2:
+        status = "insufficient"
+    else:
+        status = "complete"
+    evidence = {"source": "recording", "status": status, "timed_word_count": count,
+                "recognized_word_count": recognized, "span_sec": None,
+                "pause_min_sec": MIN_PAUSE_SEC, "long_pause_min_sec": LONG_PAUSE_SEC}
+    if status != "complete":
+        # Preserve the independently measured recording/VAD fields if alignment failed.
+        return {}, evidence
+    first, last = timed[0].start_sec, max(w.end_sec for w in timed)
+    span = last - first
+    occupied = [(w.start_sec, w.end_sec) for w in timed]
+    # A waveform-only "um" can land wholly inside an ASR gap. It occupies time,
+    # but must never be fabricated as another recognized word.
+    occupied.extend((max(first, e.start_sec), min(last, e.end_sec)) for e in fillers
+                    if e.source.startswith("audio") and e.start_sec is not None and e.end_sec is not None)
+    gaps = pause_events(occupied, "word_gap")
+    evidence.update(source="word_timestamps", span_sec=round(span, 6))
+    return {
+        "word_count": count, "wpm": round(count * 60 / span, 1),
+        "pause_count": len(gaps), "pause_events": gaps,
+        "silence_burst_count": sum(e.duration_sec >= LONG_PAUSE_SEC for e in gaps),
+        "pause_ratio": round(min(1.0, sum(e.duration_sec for e in gaps) / span), 3),
+        "response_latency_sec": first,
+    }, evidence
+
+
+def finalize_speech_metrics(bundle: SignalBundle, target_hint: str | None = None) -> SignalBundle:
+    """Finalize local and remote attempts identically before storage, without changing content."""
+    acoustic = bundle.acoustic
+    timing, evidence = _word_timing(bundle.transcript, acoustic.filler_events, acoustic.duration_sec)
+    for name, value in timing.items():
+        setattr(acoustic, name, value)
+    bundle.provenance["speech_timing"] = evidence
+    if not timing and "word_timing_incomplete" not in bundle.quality.warnings:
+        bundle.quality.warnings.append("word_timing_incomplete")
+    bundle.language, bundle.provenance["language_evidence"] = language_evidence(
+        bundle.transcript, target_hint, evidence["span_sec"])
+    bundle.fused.language_stability = bundle.language.primary_ratio
+    if bundle.quality.audio_ok and timing:
+        policy = bundle.provenance.get("scoring_policy") or load_policy()
+        rate = acoustic.filler_rate if acoustic.filler_detection.get("status") == "complete" else None
+        bundle.fused.fluency = fluency_score(acoustic.wpm, acoustic.pause_ratio, rate, policy)
+    return bundle
+
+
+def _align_fillers(result, acoustic, transcript, attempt):
     metadata = acoustic.get("filler_detection") or {}
     if metadata.get("alignment_version") == ALIGNMENT_VERSION:
-        return result
-    transcript = Transcript.model_validate(result["transcript"] if attempt else result)
+        return
     audio = [FillerEvent.model_validate({**event, "source": "audio", "text": None})
              for event in acoustic.get("filler_events", []) if event["source"] in ("audio", "audio+transcript")]
 
-    # Older workers report VAD totals without spans. Mark gaps as alignment evidence,
-    # never as confirmed silence, and exclude detected vocalizations from each gap.
-    words = [w for w in _words(transcript) if lexical_words(w.word) and w.end_sec > w.start_sec]
-    if "pause_events" not in acoustic and len(words) >= 2:
-        spans = [(w.start_sec, w.end_sec) for w in words]
-        spans.extend((e.start_sec, e.end_sec) for e in audio if e.start_sec is not None and e.end_sec is not None
-                     and words[0].start_sec <= e.start_sec < e.end_sec <= words[-1].end_sec)
-        acoustic["pause_events"] = [e.model_dump() for e in pause_events(spans, "word_gap")]
-
     if metadata.get("status") not in ("complete", "unavailable") or "filler_events" not in acoustic:
-        return result
+        return
     if metadata.get("audio_count", len(audio)) != len(audio):
-        return result  # Partial event history cannot replace measured totals.
+        return  # Partial event history cannot replace measured totals.
     lexical = lexical_events(transcript)
     events = merge_evidence(audio, lexical)
     previous_rate = acoustic.get("filler_rate")
@@ -123,4 +168,34 @@ def align_worker_result(result: dict, operation: str) -> dict:
         if policy and previous_rate != acoustic["filler_rate"] and result.get("fused", {}).get("fluency") is not None:
             result["fused"]["fluency"] = fluency_score(
                 acoustic["wpm"], acoustic["pause_ratio"], acoustic["filler_rate"], policy)
+
+
+def align_worker_result(result: dict, operation: str) -> dict:
+    """Use the same timing and language evidence for standalone ASR and old worker responses."""
+    attempt = operation == "attempt"
+    acoustic = result.get("acoustic" if attempt else "metrics")
+    if not acoustic:
+        return result
+    if attempt:
+        transcript = Transcript.model_validate(result["transcript"])
+    else:
+        transcript = Transcript.model_validate({**result, "provenance": result.get("transcription") or {}})
+    _align_fillers(result, acoustic, transcript, attempt)
+    if not attempt and "words" not in result and "segments" not in result and "duration_sec" not in acoustic:
+        return result  # Legacy summary without word or recording evidence.
+    events = [FillerEvent.model_validate(e) for e in acoustic.get("filler_events", [])]
+    timing, evidence = _word_timing(transcript, events, acoustic.get("duration_sec"))
+    if attempt:
+        # The application knows the practice mode and target at storage time.
+        # Keep the original VAD totals for modes outside the interview flow.
+        if timing and "pause_events" not in acoustic:
+            acoustic["pause_events"] = [e.model_dump() for e in timing["pause_events"]]
+        return result
+    if timing:
+        timing["pause_events"] = [e.model_dump() for e in timing["pause_events"]]
+        acoustic.update(timing)
+    language, source = language_evidence(
+        transcript, transcript.provenance.get("requested_language"), evidence["span_sec"])
+    acoustic.update(speech_timing=evidence, language_evidence=source, primary_language=language.primary,
+                    primary_ratio=language.primary_ratio, code_switch_rate=language.code_switch_rate)
     return result

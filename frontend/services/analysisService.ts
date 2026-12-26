@@ -1,4 +1,5 @@
 import type { AttemptAnalysis, DiagnosisMetricDelta, FailureDiagnosis } from "@/lib/types";
+import { authFetch } from "@/lib/api";
 import {
   completeAttempt,
   getAttempt,
@@ -13,6 +14,46 @@ export const ANALYSIS_STAGES = ["Analyzing your response"] as const;
 export const DIAGNOSIS_STAGES = ["Preparing your challenge"] as const;
 
 export type AnalysisStep = "saving" | "uploading" | "submitting" | "queued" | "reconnecting" | "finishing";
+
+// On-device measurements never replace valid server values or get submitted as trusted scores.
+export async function measureCamera(sessionId: string, result: AttemptAnalysis, video: Blob | null,
+                                    signal: AbortSignal): Promise<AttemptAnalysis> {
+  const visual = { ...result.visual };
+  try {
+    const { analyzeCamera } = await import("@/lib/recordedVision");
+    if (!video) {
+      const response = await authFetch(`/v1/sessions/${sessionId}/attempts/${result.attemptId}/camera`, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(70000)]), cache: "no-store",
+      });
+      if (!response.ok) throw new Error("Video unavailable");
+      video = await response.blob();
+    }
+    const camera = await analyzeCamera(video, signal);
+    if (camera && camera.frames > 0) {
+      if (camera.gaze_away != null) {
+        visual.eyeContactScore ??= Math.round((1 - camera.gaze_away) * 100);
+        visual.gaze ??= visual.eyeContactScore;
+      }
+      if (camera.posture_stability != null) visual.posture ??= Math.round(camera.posture_stability * 100);
+      if (camera.gesture_energy != null) {
+        visual.handGestureScore ??= Math.round(camera.gesture_energy * 100);
+        visual.engagement ??= visual.handGestureScore;
+      }
+    }
+  } catch {
+    // A failed camera pass must never discard a completed speech result.
+  }
+  return { ...result, visual, cameraPending: false,
+    visualAvailable: [visual.gaze, visual.posture, visual.handGestureScore].some(n => n != null) };
+}
+
+function mapRecordedResult(saved: { metrics: unknown; video_recorded?: boolean }, id: string) {
+  const result = signalBundleToAttemptAnalysis(saved.metrics, id);
+  result.videoRecorded ||= !!saved.video_recorded;
+  result.cameraPending = result.videoRecorded && [result.visual.gaze, result.visual.posture,
+    result.visual.handGestureScore].some(n => n == null);
+  return result;
+}
 
 export async function analyzeInterviewAttempt(opts: {
   sessionId: string;
@@ -36,7 +77,7 @@ export async function analyzeInterviewAttempt(opts: {
     const saved = await getAttempt(sessionId, attemptId, signal);
     if (saved.analysis_status === "complete" && saved.metrics) {
       onStep("finishing");
-      return signalBundleToAttemptAnalysis(saved.metrics, attemptId);
+      return mapRecordedResult(saved, attemptId);
     }
     submit = saved.analysis_status === "pending" || saved.analysis_status === "failed";
   }
@@ -49,7 +90,7 @@ export async function analyzeInterviewAttempt(opts: {
   const attempt = await waitForAttemptComplete(sessionId, attemptId, undefined, { signal, onPoll: onStep });
   signal.throwIfAborted();
   onStep("finishing");
-  return signalBundleToAttemptAnalysis(attempt.metrics, attemptId);
+  return mapRecordedResult(attempt, attemptId);
 }
 
 export async function fetchSessionDiagnosis(sessionId: string): Promise<FailureDiagnosis> {

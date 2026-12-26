@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
+from pathlib import Path
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -10,7 +13,7 @@ from app.deps import get_current_learner
 from app.models import Attempt, EvidenceRow, Learner, SessionEvent, Session as SessionModel
 from app.orchestration.orchestrator import analyze_attempt_job, create_attempt
 from app.schemas.api import AttemptCreate
-from app.storage.media import save_upload
+from app.storage.media import save_upload, resolve_local_path, REMOTE_PREFIXES
 from app.storage.upload_limits import validate_upload
 from app.ml import sagemaker
 from app.ml.speech_quality import SPEECH_PIPELINE_VERSION
@@ -152,6 +155,7 @@ def get_attempt(
         error = next((payload for event in events if (payload := json.loads(event.payload_json)).get("attempt_id") == attempt.id), None)
     return {
         "analysis_error": error,
+        "video_recorded": bool(attempt.video_path),
         "transcript_validated": bool(attempt.transcript and attempt.transcript.text.strip() and
             json.loads(attempt.pressure_spec_json or "{}").get("transcription", {}).get("pipeline_version")
             == SPEECH_PIPELINE_VERSION),
@@ -169,6 +173,25 @@ def get_attempt(
         "evidence": evidence_list,
         "analysis_status": attempt.analysis_status,
     }
+
+
+@router.get("/{attempt_id}/camera")
+def camera_recording(session_id: str, attempt_id: str, db: Session = Depends(get_db),
+                     learner: Learner = Depends(get_current_learner)):
+    """Let the same learner recover the video for on-device landmark measurement."""
+    session = _session(db, session_id, learner)
+    attempt = db.get(Attempt, attempt_id)
+    if not attempt or attempt.session_id != session.id or not attempt.video_path or session.mode != "interview":
+        raise HTTPException(status_code=404, detail="No camera recording available.")
+    ref = attempt.video_path
+    db.close()
+    path = Path(resolve_local_path(ref))
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Recording unavailable.")
+    cleanup = BackgroundTask(path.unlink, missing_ok=True) if ref.startswith(REMOTE_PREFIXES) else None
+    return FileResponse(path, media_type="video/mp4" if path.suffix == ".mp4" else "video/webm",
+                        headers={"Cache-Control": "private, no-store", "Content-Disposition": "attachment"},
+                        background=cleanup)
 
 
 @router.get("/{attempt_id}/recovery")

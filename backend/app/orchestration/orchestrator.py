@@ -406,6 +406,9 @@ def store_analysis_bundle(db: Session, session: SessionModel, attempt: Attempt, 
     transcript = bundle.transcript
     if bundle.attempt_id != attempt.id or not bundle.quality.audio_ok:
         raise ValueError("Invalid analysis result or no usable speech detected")
+    if session.mode == "interview":
+        from app.services.interview_result import finalize_interview
+        finalize_interview(db, session, attempt, bundle)
     metadata = json.loads(attempt.pressure_spec_json or "{}")
     metadata["transcription"] = {**transcript.provenance, "pipeline_version": SPEECH_PIPELINE_VERSION, "confidence": transcript.confidence}
     attempt.pressure_spec_json = json.dumps(metadata)
@@ -439,6 +442,16 @@ def store_analysis_bundle(db: Session, session: SessionModel, attempt: Attempt, 
             _set_action(session, {"type": "wait_analysis", "ui_hints": {"show_timer": False, "show_evidence": True}})
 
     if attempt.role == "pressure" and session.phase == "pressure_recording":
+        base = _scored_rounds(session).get("baseline")
+        if base:
+            base_bundle = SignalBundle.model_validate_json(base.metrics.signal_bundle_json)
+            comparison = compare_attempts(base_bundle, bundle, [
+                "content.correctness", "content.relevance", "content.specificity", "content.coverage",
+                "content.clarity", "fused.structure", "fused.fluency", "acoustic.wpm",
+                "acoustic.pause_ratio", "acoustic.filler_rate", "acoustic.response_latency_sec",
+                "language.primary_ratio", "visual.gaze_away", "visual.posture_stability", "visual.gesture_energy",
+            ])
+            _event(db, session, "baseline_pressure_comparison", comparison)
         session.phase = "pressure_analyzed"
         _set_action(session, {"type": "wait_analysis", "ui_hints": {"show_timer": False, "show_evidence": True}})
 

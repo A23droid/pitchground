@@ -161,9 +161,10 @@ def resumable_interviews(db: Session = Depends(get_db), learner: Learner = Depen
         if not current:
             continue
         pressure = next((a.id for a in rows if a.role == "pressure" and a.analysis_status == "complete"), None)
+        baseline = next((a.id for a in rows if a.role == "baseline" and a.analysis_status == "complete"), None)
         saved.append({"session_id": session.id, "topic": session.topic, "role": role,
                       "attempt_id": current.id, "analysis_status": current.analysis_status,
-                      "created_at": current.created_at.isoformat(), "pressure_id": pressure})
+                      "created_at": current.created_at.isoformat(), "pressure_id": pressure, "baseline_id": baseline})
     return saved
 
 
@@ -190,6 +191,20 @@ def advance(session_id: str, body: AdvanceBody, db: Session = Depends(get_db), l
     if session.phase == next_phase(body.from_phase) or (
             body.from_phase == "pressure_analyzed" and session.phase == "challenge_prompt"):
         return session_to_dict(session)
+    if body.from_phase == "baseline_analyzed" and session.mode == "interview":
+        from app.ml.types import SignalBundle
+        from app.services.baseline import baseline_vector
+        from app.models import Baseline
+        baseline = (db.query(Attempt).filter_by(session_id=session.id, role="baseline", analysis_status="complete")
+                    .order_by(Attempt.created_at.desc()).first())
+        if not baseline or not baseline.metrics or (body.baseline_attempt_id and baseline.id != body.baseline_attempt_id):
+            raise HTTPException(status_code=409, detail="Open the latest saved baseline before starting pressure.")
+        measured = SignalBundle.model_validate_json(baseline.metrics.signal_bundle_json)
+        snapshot = json.dumps(baseline_vector(measured))
+        if session.baseline:
+            session.baseline.vector_json = snapshot
+        else:
+            db.add(Baseline(session_id=session.id, vector_json=snapshot))
     try:
         session = advance_session(db, session, body.from_phase)
     except LLMError:

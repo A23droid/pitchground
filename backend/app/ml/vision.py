@@ -45,7 +45,7 @@ class VisionExtractor:
                 fps = cap.get(cv2.CAP_PROP_FPS)
                 if not np.isfinite(fps) or fps <= 0: return None, None
                 interval = max(1, round(fps / self.sample_fps))
-                gaze, head, body_motion, hand_motion = [], [], [], []
+                gaze, head, body_motion, hand_motion, shoulders = [], [], [], [], []
                 prev_body, prev_hands = None, {}
                 blendshape_samples = {}
                 sampled = face_frames = hand_frames = 0
@@ -81,6 +81,8 @@ class VisionExtractor:
                             for name,value in shape.items(): blendshape_samples.setdefault(name,[]).append(float(value))
                     if p.pose_landmarks:
                         lm = p.pose_landmarks[0]
+                        if min(lm[11].visibility, lm[12].visibility) > .5:
+                            shoulders.append([lm[11].x, lm[11].y, lm[12].x, lm[12].y])
                         indices = [11,12,13,14,15,16]
                         if all(lm[i].visibility>.5 for i in indices):
                             points = np.array([[lm[i].x,lm[i].y] for i in indices])
@@ -108,7 +110,16 @@ class VisionExtractor:
                 blendshapes = {name:float(np.mean(values)) for name,values in blendshape_samples.items()}
                 # Facial expressions alone cannot establish psychological stress.
                 tension = None  # No calibrated stress model is installed.
+                stability = None
+                if len(shoulders) >= 3 and len(shoulders) >= sampled / 2:
+                    # Relative movement around the recording's median shoulder position.
+                    points = np.array(shoulders).reshape(-1, 2, 2)
+                    width = np.median(np.linalg.norm(points[:, 0] - points[:, 1], axis=1))
+                    if width > 0:
+                        offsets = np.linalg.norm(points - np.median(points, axis=0), axis=2)
+                        stability = float(np.mean(offsets.mean(axis=1) <= width * .1))
                 return VisualSignals(gaze_away=float(np.mean(gaze)) if gaze and face_covered else None,head_down=float(np.mean(head)) if head and face_covered else None,
+                    posture_stability=stability,
                     freeze_ratio=freeze,gesture_energy=gestures,stress_score=tension,
                     upper_body_motion=float(np.mean(body_motion)) if body_motion else None, facial_tension=facial_tension,facial_blendshapes=blendshapes,
                     face_detection_ratio=face_frames/max(1,sampled),hand_detection_ratio=hand_frames/max(1,sampled)), tension*100 if tension is not None else None

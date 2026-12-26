@@ -1,4 +1,4 @@
-import type { AttemptAnalysis, DiagnosisMetricDelta, FailureDiagnosis, TargetedChallenge } from "@/lib/types";
+import type { AttemptAnalysis, Criterion, DiagnosisMetricDelta, FailureDiagnosis, TargetedChallenge } from "@/lib/types";
 
 type Data = Record<string, unknown>;
 const object = (value: unknown): Data => value && typeof value === "object" && !Array.isArray(value) ? value as Data : {};
@@ -16,15 +16,29 @@ export function signalBundleToAttemptAnalysis(value: unknown, attemptId: string)
   const scores=Object.values(fused).filter((v): v is number => number(v)!==null);
   if (!scores.length) throw new Error("No measured dimensions are available.");
   const transcript=object(bundle.transcript);
+  const provenance=object(bundle.provenance), timing=object(provenance.speech_timing);
+  const languageEvidence=object(provenance.language_evidence);
+  const review=object(content.review), feedback: NonNullable<AttemptAnalysis["feedback"]> = {};
+  const criteria: Criterion[]=["correctness", "relevance", "specificity", "coverage", "structure", "clarity"];
+  for (const key of criteria) {
+    const item=object(review[key]);
+    const reason=text(item.reason), proof=text(item.proof), fix=text(item.fix);
+    if (reason && proof && fix && text(transcript.text)?.includes(proof) && item.score === content[key]) {
+      feedback[key]={reason, proof, fix};
+    }
+  }
   const primary=text(language.primary);
   const fillerDetection=object(acoustic.filler_detection);
   const fillersMeasured=fillerDetection.status==="complete";
-  const languageNames: Record<string,string>={en:"English",hi:"Hindi",ml:"Malayalam",mixed:"Mixed",unknown:"Unknown"};
+  const languageNames: Record<string,string>={en:"English",hi:"Hindi",ml:"Malayalam",gu:"Gujarati",ta:"Tamil",te:"Telugu",kn:"Kannada",mr:"Marathi",bn:"Bengali",pa:"Punjabi",mixed:"Mixed",unknown:"Unknown"};
   return {
     attemptId,
-    content:{correctness:pct(content.correctness),relevance:pct(content.relevance),topicUnderstanding:pct(content.coverage)},
-    communication:{structure:pct(fused.structure),clarity:fluency,coherence:pct(fused.structure),fluency},
-    voice:{speakingRateWpm:Math.round(wpm),fillerCount:fillersMeasured ? number(acoustic.filler_count) : null,fillerRatePercent:fillersMeasured ? number(acoustic.filler_rate) : null,
+    feedback, interviewVersion:text(provenance.interview_version), reviewError:text(provenance.review_error),
+    videoRecorded:provenance.video_recorded === true || quality.video_ok === true,
+    content:{correctness:pct(content.correctness),relevance:pct(content.relevance),specificity:pct(content.specificity),topicUnderstanding:pct(content.coverage)},
+    communication:{structure:pct(fused.structure),clarity:pct(content.clarity),coherence:pct(fused.structure),fluency},
+    voice:{timed:timing.status==="complete" && timing.source==="word_timestamps",longPauseSeconds:number(timing.long_pause_min_sec),
+      speakingRateWpm:Math.round(wpm),fillerCount:fillersMeasured ? number(acoustic.filler_count) : null,fillerRatePercent:fillersMeasured ? number(acoustic.filler_rate) : null,
       fillerDetectionStatus:text(fillerDetection.status) || "unavailable",
       lexicalFillerCount:number(acoustic.lexical_filler_count) ?? number(fillerDetection.lexical_count),
       pauseEvents:Array.isArray(acoustic.pause_events) ? acoustic.pause_events.flatMap(value=>{
@@ -34,9 +48,10 @@ export function signalBundleToAttemptAnalysis(value: unknown, attemptId: string)
       }) : undefined,
       fillerEvents:Array.isArray(acoustic.filler_events) ? acoustic.filler_events.map(value=>{const event=object(value);return {start_sec:number(event.start_sec),end_sec:number(event.end_sec),confidence:number(event.confidence),source:text(event.source)||"unknown",text:text(event.text)};}) : [],
       pauseCount:number(acoustic.pause_count),pauseRatioPercent:pct(acoustic.pause_ratio),responseLatencySeconds:number(acoustic.response_latency_sec)},
-    visual:{gaze:inversePct(visual.gaze_away),posture:inversePct(visual.head_down),engagement:pct(visual.gesture_energy),
+    visual:{gaze:inversePct(visual.gaze_away),posture:pct(visual.posture_stability),engagement:pct(visual.gesture_energy),
       stressScore:pct(visual.stress_score),eyeContactScore:inversePct(visual.gaze_away),handGestureScore:pct(visual.gesture_energy)},
-    language:{primaryLanguage:primary ? languageNames[primary] || primary : "Unknown",codeSwitchingDetected:number(language.code_switch_rate)===null ? null : Number(language.code_switch_rate)>0,
+    language:{switches:number(languageEvidence.switch_count),target:text(languageEvidence.target),
+      primaryLanguage:primary ? languageNames[primary] || primary : "Unknown",codeSwitchingDetected:number(language.code_switch_rate)===null ? null : Number(language.code_switch_rate)>0,
       englishArticulation:pct(language.primary_ratio)},
     overallScore:Math.round(scores.reduce((a,b)=>a+b,0)/scores.length*100),
     structureAvailable:number(fused.structure)!==null,contentAvailable:content.validation_status==="llm_reviewed",

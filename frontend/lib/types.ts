@@ -36,17 +36,20 @@ export interface RoundQuestion {
 export interface ContentAnalysis {
   correctness: number | null; // 0-100
   relevance: number | null;
+  specificity: number | null;
   topicUnderstanding: number | null;
 }
 
 export interface CommunicationAnalysis {
   structure: number | null;
-  clarity: number;
+  clarity: number | null;
   coherence: number | null;
   fluency: number;
 }
 
 export interface VoiceAnalysis {
+  timed?: boolean;
+  longPauseSeconds?: number | null;
   speakingRateWpm: number;
   fillerCount: number | null;
   fillerRatePercent?: number | null; // Fillers per 100 words
@@ -69,12 +72,26 @@ export interface VisualAnalysis {
 }
 
 export interface LanguageAnalysis {
+  switches?: number | null;
+  target?: string;
   primaryLanguage: string;
   codeSwitchingDetected: boolean | null;
   englishArticulation: number | null; // 0-100
 }
 
+export type Criterion = "correctness" | "relevance" | "specificity" | "coverage" | "clarity" | "structure";
+export interface CriterionFeedback {
+  reason: string;
+  proof: string;
+  fix: string;
+}
+
 export interface AttemptAnalysis {
+  feedback?: Partial<Record<Criterion, CriterionFeedback>>;
+  interviewVersion?: string;
+  videoRecorded?: boolean;
+  reviewError?: string;
+  cameraPending?: boolean;
   attemptId: string;
   content: ContentAnalysis;
   communication: CommunicationAnalysis;

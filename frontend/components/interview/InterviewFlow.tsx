@@ -16,7 +16,7 @@ import { ChallengePanel } from "@/components/interview/ChallengePanel";
 import { ReplayPanel } from "@/components/interview/ReplayPanel";
 import { ImprovementPanel } from "@/components/interview/ImprovementPanel";
 
-import { type AnalysisStep, ANALYSIS_STAGES, DIAGNOSIS_STAGES, analyzeInterviewAttempt, fetchSessionComparison, fetchSessionDiagnosis } from "@/services/analysisService";
+import { type AnalysisStep, ANALYSIS_STAGES, DIAGNOSIS_STAGES, analyzeInterviewAttempt, measureCamera, fetchSessionComparison, fetchSessionDiagnosis } from "@/services/analysisService";
 import { fetchSessionChallenge, replayFromSession } from "@/services/challengeService";
 import {
   advanceSession,
@@ -194,6 +194,10 @@ export function InterviewFlow() {
     setFlowError(null);
     try {
       const session = await getSession(item.session_id);
+      if (item.role === "pressure" && item.baseline_id) {
+        const baseline = await getAttempt(item.session_id, item.baseline_id);
+        setBaselineAnalysis(signalBundleToAttemptAnalysis(baseline.metrics, item.baseline_id));
+      }
       if (item.role === "retry") {
         if (!item.pressure_id) throw new Error("The pressure result is missing.");
         const pressure = await getAttempt(item.session_id, item.pressure_id);
@@ -236,6 +240,12 @@ export function InterviewFlow() {
       });
       signal.throwIfAborted();
       // The API commits metrics and the next phase together.
+      if (role !== "retry" && result.cameraPending && result.interviewVersion) {
+        const save = role === "baseline" ? setBaselineAnalysis : setPressureAnalysis;
+        void measureCamera(sessionId, result, pendingMedia?.videoBlob ?? null, signal).then(updated => {
+          if (!signal.aborted) save(previous => previous?.attemptId === id ? updated : previous);
+        });
+      }
       if (role === "baseline") {
         setBaselineAnalysis(result);
         setStage("baseline-result");
@@ -287,7 +297,8 @@ export function InterviewFlow() {
   async function startPressureRound() {
     if (!sessionId) return;
     try {
-      await advanceSession(sessionId, "baseline_analyzed");
+      if (!baselineAnalysis) throw new Error("Please open your saved baseline first.");
+      await advanceSession(sessionId, "baseline_analyzed", baselineAnalysis.attemptId);
       setStage("pressure-intro");
     } catch (err) {
       setFlowError(err instanceof Error ? err.message : "Could not start pressure round.");
@@ -469,6 +480,7 @@ export function InterviewFlow() {
                 title="Pressure round complete"
                 note="Let's see what changed compared to your baseline."
                 analysis={pressureAnalysis}
+                baseline={baselineAnalysis}
                 ctaLabel="See diagnosis"
                 onNext={() => setStage("diagnosing")}
               />
@@ -645,18 +657,20 @@ function ResultStep({
   title,
   note,
   analysis,
+  baseline,
   ctaLabel,
   onNext,
 }: {
   title: string;
   note: string;
   analysis: AttemptAnalysis;
+  baseline?: AttemptAnalysis | null;
   ctaLabel: string;
   onNext: () => void;
 }) {
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex items-baseline justify-between gap-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl text-ink sm:text-3xl">{title}</h2>
           <p className="mt-1 text-sm text-ink-soft">{note}</p>
@@ -667,7 +681,7 @@ function ResultStep({
         </Button>
       </div>
 
-      <AnalysisBreakdown analysis={analysis} />
+      <AnalysisBreakdown analysis={analysis} baseline={baseline} />
     </div>
   );
 }
