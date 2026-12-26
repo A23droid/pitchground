@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
+from app.ml.speech_events import align_worker_result
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +165,8 @@ def poll(owner: str, job_id: str):
                 raise ValueError("Invalid worker protocol response")
             if result.get("error"):
                 return {"job_id": job_id, "status": "failed", "error": result["error"]}
-            return {"job_id": job_id, "status": "complete", "result": result["result"]}
+            return {"job_id": job_id, "status": "complete",
+                    "result": align_worker_result(result["result"], ticket["operation"])}
         failure = ticket.get("failure_key")
         if failure and failure.startswith(cfg.output_prefix + "/") and _read_json(s3, cfg.bucket, failure) is not None:
             return {"job_id": job_id, "status": "failed", "error": {"message": "SageMaker inference failed. Check the endpoint's CloudWatch logs.", "code": "sagemaker_failed"}}

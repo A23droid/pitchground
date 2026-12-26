@@ -134,6 +134,39 @@ def create_session(
     return session_to_dict(session)
 
 
+@router.get("/interview/resumable")
+def resumable_interviews(db: Session = Depends(get_db), learner: Learner = Depends(get_current_learner)):
+    """Return only the learner's saved rounds. Reading this list never submits work."""
+    phases = {
+        "baseline_recording": "baseline", "baseline_analyzed": "baseline",
+        "pressure_recording": "pressure", "pressure_analyzed": "pressure",
+        "retry_recording": "retry", "comparing": "retry", "profile_updated": "retry",
+    }
+    sessions = (db.query(SessionModel.id, SessionModel.phase, SessionModel.topic)
+                .filter(SessionModel.learner_id == learner.id, SessionModel.mode == "interview",
+                        SessionModel.phase.in_(phases),
+                        SessionModel.attempts.any(Attempt.audio_path.isnot(None)))
+                .order_by(SessionModel.updated_at.desc()).limit(10).all())
+    if not sessions:
+        return []
+    attempts = (db.query(Attempt.session_id, Attempt.id, Attempt.role, Attempt.analysis_status, Attempt.created_at)
+                .filter(Attempt.session_id.in_([s.id for s in sessions]), Attempt.audio_path.isnot(None))
+                .order_by(Attempt.created_at.desc()).all())
+    saved = []
+    for session in sessions:
+        role = phases[session.phase]
+        rows = [a for a in attempts if a.session_id == session.id]
+        current = next((a for a in rows if a.role == role and
+                        (session.phase.endswith("_recording") or a.analysis_status == "complete")), None)
+        if not current:
+            continue
+        pressure = next((a.id for a in rows if a.role == "pressure" and a.analysis_status == "complete"), None)
+        saved.append({"session_id": session.id, "topic": session.topic, "role": role,
+                      "attempt_id": current.id, "analysis_status": current.analysis_status,
+                      "created_at": current.created_at.isoformat(), "pressure_id": pressure})
+    return saved
+
+
 @router.get("/{session_id}")
 def get_session(session_id: str, db: Session = Depends(get_db), learner: Learner = Depends(get_current_learner)):
     session = db.get(SessionModel, session_id)
@@ -154,7 +187,8 @@ def advance(session_id: str, body: AdvanceBody, db: Session = Depends(get_db), l
     if session.learner_id != learner.id:
         raise HTTPException(status_code=403, detail="Forbidden")
     # A lost response/repeated click must not advance a second time or regenerate a question.
-    if session.phase == next_phase(body.from_phase):
+    if session.phase == next_phase(body.from_phase) or (
+            body.from_phase == "pressure_analyzed" and session.phase == "challenge_prompt"):
         return session_to_dict(session)
     try:
         session = advance_session(db, session, body.from_phase)

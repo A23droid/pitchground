@@ -10,9 +10,14 @@ class LanguageExtractor:
     Script-based language proportions are estimates; romanized code-switches require
     a multilingual language identifier and are not reliably detected by this rule.
     """
+    # A combining vowel sign is part of the same word in Hindi and Malayalam.
+    # Repeated consonants are meaningful in e.g. "ummm", "uhmm", "ahhh", "hmmm".
+    _WORD = r"[\w\u0900-\u0903\u093a-\u094f\u0962-\u0963\u0d00-\u0d03\u0d3b-\u0d4d]"
     _FILLERS = re.compile(
-        r"(?<!\w)(?:u+h+|u+m+|e+r+m*|h+m+|a+h+h*|you know|i mean|sort of|kind of|"
-        r"basically|actually|matlab|yaar|मतलब|हम्म|അങ്ങനെ)(?!\w)", re.IGNORECASE)
+        rf"(?<!{_WORD})(?:u+m+|[uae]+h+m*|e+r+m*|h+m+|m{{2,}}|"
+        r"you\s+know|i\s+mean|sort\s+of|kind\s+of|basically|actually|matlab|yaar|"
+        r"मतलब|उम(?:्म)*्?|[अह]म(?:्म)+्?|[उआअ]ह+|ഹും|ഉം|അങ്ങനെ)"
+        rf"(?!{_WORD})", re.IGNORECASE)
 
     def extract(self, transcript: Transcript, practice_language: str = "en") -> tuple[LanguageSignals, float]:
         text = transcript.text.strip()

@@ -1,4 +1,4 @@
-import { authJson, authFetch } from "@/lib/api";
+import { authJson, RequestError } from "@/lib/api";
 import type { ScenarioConfig } from "@/lib/types";
 
 export interface BackendSession {
@@ -24,6 +24,21 @@ export interface BackendAttempt {
   role: string;
   prompt: string;
   pressure_spec: any;
+}
+
+export type InterviewRole = "baseline" | "pressure" | "retry";
+export interface SavedInterview {
+  session_id: string;
+  topic: string;
+  role: InterviewRole;
+  attempt_id: string;
+  analysis_status: "pending" | "queued" | "failed" | "complete";
+  pressure_id: string | null;
+  created_at: string;
+}
+
+export function getSavedInterviews(signal: AbortSignal) {
+  return authJson<SavedInterview[]>("/v1/sessions/interview/resumable", { signal, cache: "no-store" });
 }
 
 export interface CreateSessionParams {
@@ -68,7 +83,7 @@ export async function completeSession(
 }
 
 export async function getSession(sessionId: string): Promise<BackendSession> {
-  return authJson<BackendSession>(`/v1/sessions/${sessionId}`);
+  return authJson<BackendSession>(`/v1/sessions/${sessionId}`, { cache: "no-store", signal: AbortSignal.timeout(60000) });
 }
 
 export async function advanceSession(sessionId: string, fromPhase: string): Promise<BackendSession> {
@@ -85,6 +100,7 @@ export async function createAttempt(
 ): Promise<BackendAttempt> {
   return authJson<BackendAttempt>(`/v1/sessions/${sessionId}/attempts`, {
     method: "POST",
+    signal: AbortSignal.timeout(60000),
     body: JSON.stringify({ role, ...options }),
   });
 }
@@ -96,26 +112,27 @@ export async function uploadAttemptMedia(
   videoBlob?: Blob | null,
 ): Promise<void> {
   const body = new FormData();
-  body.append("audio", new File([audioBlob], "audio.webm", { type: audioBlob.type || "audio/webm" }));
+  const audioExt = audioBlob.type.includes("mp4") ? "m4a" : audioBlob.type.includes("ogg") ? "ogg" : "webm";
+  body.append("audio", audioBlob, `audio.${audioExt}`);
   if (videoBlob && videoBlob.size > 0) {
-    body.append("video", new File([videoBlob], "video.webm", { type: videoBlob.type || "video/webm" }));
+    body.append("video", videoBlob, videoBlob.type.includes("mp4") ? "video.mp4" : "video.webm");
   }
-  const res = await authFetch(`/v1/sessions/${sessionId}/attempts/${attemptId}/media`, {
+  await authJson(`/v1/sessions/${sessionId}/attempts/${attemptId}/media`, {
     method: "POST",
     body,
+    signal: AbortSignal.timeout(180000),
   });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "Media upload failed");
-  }
 }
 
 export async function completeAttempt(sessionId: string, attemptId: string): Promise<void> {
-  await authJson(`/v1/sessions/${sessionId}/attempts/${attemptId}/complete`, { method: "POST" });
+  await authJson(`/v1/sessions/${sessionId}/attempts/${attemptId}/complete`, { method: "POST", signal: AbortSignal.timeout(150000) });
 }
 
-export async function getAttempt(sessionId: string, attemptId: string): Promise<any> {
-  return authJson(`/v1/sessions/${sessionId}/attempts/${attemptId}`);
+export async function getAttempt(sessionId: string, attemptId: string, signal?: AbortSignal): Promise<any> {
+  const timeout = AbortSignal.timeout(45000);
+  return authJson(`/v1/sessions/${sessionId}/attempts/${attemptId}`, {
+    cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
 }
 
 export async function waitForPhase(
@@ -136,15 +153,36 @@ export async function waitForAttemptComplete(
   sessionId: string,
   attemptId: string,
   timeoutMs = 1800000,
+  options?: { signal: AbortSignal; onPoll: (state: "queued" | "reconnecting") => void },
 ): Promise<any> {
   const start = Date.now();
+  let failures = 0;
   while (Date.now() - start < timeoutMs) {
-    const attempt = await getAttempt(sessionId, attemptId);
-    if (attempt.analysis_status === "complete" && attempt.metrics) return attempt;
-    if (attempt.analysis_status === "failed") throw new Error(attempt.analysis_error?.message ? `${attempt.analysis_error.message}${attempt.analysis_error.retry_after ? ` Retry in ${attempt.analysis_error.retry_after}s.` : ""}` : "Analysis failed. Please retry.");
-    await new Promise((r) => setTimeout(r, 2000));
+    options?.signal.throwIfAborted();
+    try {
+      const attempt = await getAttempt(sessionId, attemptId, options?.signal);
+      if (attempt.analysis_status === "complete") {
+        if (!attempt.metrics) throw new Error("The analysis returned no measurements. Check again.");
+        return attempt;
+      }
+      if (attempt.analysis_status === "failed") {
+        const error = attempt.analysis_error;
+        throw new Error((error?.message || "Analysis failed.") + (error?.retry_after ? ` Retry in ${error.retry_after}s.` : ""));
+      }
+      if (attempt.analysis_status !== "queued") throw new Error("Analysis did not start. Retry your saved response.");
+      failures = 0;
+      options?.onPoll("queued");
+    } catch (error) {
+      const temporary = error instanceof RequestError
+        ? [0, 408, 429].includes(error.status) || error.status >= 500
+        : error instanceof Error && error.name === "TimeoutError";
+      if (!temporary || ++failures > 4) throw error;
+      options?.onPoll("reconnecting");
+    }
+    const delay = failures ? Math.min(15000, 2000 * 2 ** failures) : Date.now() - start < 30000 ? 2200 : 5000;
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
-  throw new Error("Timed out waiting for analysis");
+  throw new Error("Analysis is taking longer than expected. Check the saved recording again.");
 }
 
 export async function waitForAttemptTranscript(sessionId: string, attemptId: string, timeoutMs = 1800000): Promise<any> {

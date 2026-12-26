@@ -62,6 +62,13 @@ class FillerEvent(BaseModel):
     text: str | None = None
 
 
+class PauseEvent(BaseModel):
+    start_sec: float
+    end_sec: float
+    duration_sec: float
+    source: Literal["vad", "word_gap"]
+
+
 class AcousticSignals(BaseModel):
     wpm: float = 0.0
     articulation_wpm: float | None = None
@@ -74,6 +81,7 @@ class AcousticSignals(BaseModel):
     duration_sec: float = 0.0
     speech_duration_sec: float = 0.0
     pause_count: int = 0
+    pause_events: list[PauseEvent] = Field(default_factory=list)
     response_latency_sec: float | None = None
     filler_count: int | None = None
     lexical_filler_count: int = 0

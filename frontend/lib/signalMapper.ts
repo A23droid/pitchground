@@ -26,6 +26,12 @@ export function signalBundleToAttemptAnalysis(value: unknown, attemptId: string)
     communication:{structure:pct(fused.structure),clarity:fluency,coherence:pct(fused.structure),fluency},
     voice:{speakingRateWpm:Math.round(wpm),fillerCount:fillersMeasured ? number(acoustic.filler_count) : null,fillerRatePercent:fillersMeasured ? number(acoustic.filler_rate) : null,
       fillerDetectionStatus:text(fillerDetection.status) || "unavailable",
+      lexicalFillerCount:number(acoustic.lexical_filler_count) ?? number(fillerDetection.lexical_count),
+      pauseEvents:Array.isArray(acoustic.pause_events) ? acoustic.pause_events.flatMap(value=>{
+        const e=object(value), start=number(e.start_sec), end=number(e.end_sec);
+        if (start===null || end===null || end<=start || (e.source!=="vad" && e.source!=="word_gap")) return [];
+        return [{ start_sec:start, end_sec:end, duration_sec:end-start, source:e.source }];
+      }) : undefined,
       fillerEvents:Array.isArray(acoustic.filler_events) ? acoustic.filler_events.map(value=>{const event=object(value);return {start_sec:number(event.start_sec),end_sec:number(event.end_sec),confidence:number(event.confidence),source:text(event.source)||"unknown",text:text(event.text)};}) : [],
       pauseCount:number(acoustic.pause_count),pauseRatioPercent:pct(acoustic.pause_ratio),responseLatencySeconds:number(acoustic.response_latency_sec)},
     visual:{gaze:inversePct(visual.gaze_away),posture:inversePct(visual.head_down),engagement:pct(visual.gesture_energy),

@@ -51,6 +51,8 @@ export interface VoiceAnalysis {
   fillerCount: number | null;
   fillerRatePercent?: number | null; // Fillers per 100 words
   fillerDetectionStatus?: string;
+  lexicalFillerCount?: number | null;
+  pauseEvents?: { start_sec: number; end_sec: number; duration_sec: number; source: "vad" | "word_gap" }[];
   fillerEvents?: {start_sec: number | null; end_sec: number | null; confidence: number | null; source: string; text?: string}[];
   pauseCount: number | null;
   pauseRatioPercent?: number | null; // Percentage of time in silence

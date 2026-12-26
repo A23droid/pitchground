@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { Card } from "@/components/ui/Card";
@@ -16,16 +16,21 @@ import { ChallengePanel } from "@/components/interview/ChallengePanel";
 import { ReplayPanel } from "@/components/interview/ReplayPanel";
 import { ImprovementPanel } from "@/components/interview/ImprovementPanel";
 
-import { ANALYSIS_STAGES, DIAGNOSIS_STAGES, analyzeInterviewAttempt, fetchSessionComparison, fetchSessionDiagnosis } from "@/services/analysisService";
+import { type AnalysisStep, ANALYSIS_STAGES, DIAGNOSIS_STAGES, analyzeInterviewAttempt, fetchSessionComparison, fetchSessionDiagnosis } from "@/services/analysisService";
 import { fetchSessionChallenge, replayFromSession } from "@/services/challengeService";
 import {
   advanceSession,
   createAttempt,
   createSession,
   getSession,
+  getSavedInterviews,
+  getAttempt,
+  type InterviewRole,
+  type SavedInterview,
   questionFromAction,
   waitForPhase,
 } from "@/services/sessionService";
+import { signalBundleToAttemptAnalysis } from "@/lib/signalMapper";
 import { audiences, languages, difficulties } from "@/lib/practiceOptions";
 
 import type {
@@ -111,9 +116,25 @@ export function InterviewFlow() {
   const [replayQuestion, setReplayQuestion] = useState<RoundQuestion | null>(null);
   const [improvementDeltas, setImprovementDeltas] = useState<DiagnosisMetricDelta[] | null>(null);
   const [pendingMedia, setPendingMedia] = useState<RecordingSubmitPayload | null>(null);
-  const [pendingRole, setPendingRole] = useState<"baseline" | "pressure" | "retry" | null>(null);
-  const attemptIds=useRef<Partial<Record<"baseline"|"pressure"|"retry",string>>>({});
-  const uploaded=useRef<Record<string,boolean>>({});
+  const [pendingRole, setPendingRole] = useState<InterviewRole | null>(null);
+  const [analysisStep, setAnalysisStep] = useState<AnalysisStep>("saving");
+  const [saved, setSaved] = useState<SavedInterview[]>([]);
+  const [listError, setListError] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const attemptIds = useRef<Partial<Record<InterviewRole, string>>>({});
+  const uploaded = useRef<Record<string, boolean>>({});
+  const polling = useRef<AbortController | null>(null);
+  useEffect(() => () => polling.current?.abort(), []);
+  useEffect(() => {
+    if (stage !== "setup") return;
+    const controller = new AbortController();
+    getSavedInterviews(controller.signal)
+      .then((rows) => { setSaved(rows); setListError(false); })
+      .catch(() => { if (!controller.signal.aborted) setListError(true); });
+    return () => controller.abort();
+  }, [stage, refresh]);
+
   const transitionInFlight = useRef(false);
   const [transitionPending, setTransitionPending] = useState(false);
 
@@ -159,34 +180,107 @@ export function InterviewFlow() {
     }
   }
 
-  async function handleBaselineSubmit(payload: RecordingSubmitPayload) {
-    delete attemptIds.current.baseline;
+  function submitRound(role: InterviewRole, payload: RecordingSubmitPayload) {
+    delete attemptIds.current[role];
+    setFlowError(null);
+    setAnalysisError(null);
+    setAnalysisStep("saving");
+    setPendingRole(role);
     setPendingMedia(payload);
-    setPendingRole("baseline");
-    setStage("baseline-analyzing");
+    setStage(`${role}-analyzing`);
   }
 
-  async function onBaselineAnalyzed() {
-    if (!sessionId || !pendingMedia || pendingRole !== "baseline") return;
+  async function resumeRound(item: SavedInterview) {
+    setFlowError(null);
     try {
-      const id=attemptIds.current.baseline || (await createAttempt(sessionId,"baseline")).id;
-      attemptIds.current.baseline=id;
+      const session = await getSession(item.session_id);
+      if (item.role === "retry") {
+        if (!item.pressure_id) throw new Error("The pressure result is missing.");
+        const pressure = await getAttempt(item.session_id, item.pressure_id);
+        setPressureAnalysis(signalBundleToAttemptAnalysis(pressure.metrics, item.pressure_id));
+      }
+      setSessionId(session.id);
+      setTopic(session.topic);
+      setAudience(audiences.find(a => a.value === session.audience)?.value ?? "Technical interviewer");
+      setLanguage(languages.find(l => l.value === session.language)?.value ?? "English");
+      setDifficulty(difficulties.find(d => d.value === session.difficulty)?.value ?? "Standard");
+      attemptIds.current = { [item.role]: item.attempt_id };
+      uploaded.current = { [item.attempt_id]: true };
+      setAnalysisError(null);
+      setAnalysisStep("saving");
+      setPendingMedia(null);
+      setPendingRole(item.role);
+      setStage(`${item.role}-analyzing`);
+    } catch (err) {
+      setFlowError(err instanceof Error ? err.message : "Could not open this interview.");
+    }
+  }
+
+  async function analyzeRound() {
+    if (!sessionId || !pendingRole) return;
+    const role = pendingRole;
+    const controller = new AbortController();
+    polling.current?.abort();
+    polling.current = controller;
+    const { signal } = controller;
+    try {
+      const id = attemptIds.current[role] ?? (await createAttempt(sessionId, role)).id;
+      signal.throwIfAborted();
+      attemptIds.current[role] = id;
       const result = await analyzeInterviewAttempt({
-        sessionId,
-        attemptId: id,
-        alreadyUploaded: uploaded.current[id],
-        onUploaded: () => { uploaded.current[id]=true; },
-        audioBlob: pendingMedia.audioBlob,
-        videoBlob: pendingMedia.videoBlob,
+        sessionId, attemptId: id, signal,
+        alreadyUploaded: !!uploaded.current[id],
+        onUploaded: () => { uploaded.current[id] = true; },
+        audioBlob: pendingMedia?.audioBlob, videoBlob: pendingMedia?.videoBlob,
+        onStep: setAnalysisStep,
       });
-      await waitForPhase(sessionId, ["baseline_analyzed"]);
-      setBaselineAnalysis(result);
+      signal.throwIfAborted();
+      // The API commits metrics and the next phase together.
+      if (role === "baseline") {
+        setBaselineAnalysis(result);
+        setStage("baseline-result");
+      } else if (role === "pressure") {
+        setPressureAnalysis(result);
+        setStage("pressure-result");
+      } else {
+        const scored = await getSession(sessionId);
+        if (scored.phase === "comparing") await advanceSession(sessionId, "comparing");
+        const deltas = await fetchSessionComparison(sessionId);
+        setRetryAnalysis(result);
+        setImprovementDeltas(deltas);
+        setStage("improvement");
+      }
       setPendingMedia(null);
       setPendingRole(null);
-      setStage("baseline-result");
     } catch (err) {
-      setFlowError(err instanceof Error ? err.message : "Baseline analysis failed.");
-      setStage("baseline-question");
+      if (signal.aborted) return;
+      setAnalysisError(err instanceof Error ? err.message : "Could not analyze the response.");
+    }
+  }
+
+  async function recordAgain() {
+    if (!sessionId || !pendingRole) return;
+    try {
+      const current = await getSession(sessionId);
+      if (current.phase !== `${pendingRole}_recording`) throw new Error("Your interview moved on. Reopen the saved round to see the result.");
+      const id = attemptIds.current[pendingRole];
+      if (id) {
+        const attempt = await getAttempt(sessionId, id);
+        if (["queued", "complete"].includes(attempt.analysis_status)) {
+          setAnalysisError(null);
+          return;
+        }
+      }
+      const question = questionFromAction(current.current_action, pendingRole);
+      if (pendingRole === "baseline") setBaselineQuestion(question);
+      if (pendingRole === "pressure") setPressureQuestion(question);
+      if (pendingRole === "retry") setReplayQuestion(question);
+      setStage(pendingRole === "retry" ? "replay-question" : `${pendingRole}-question`);
+      setAnalysisError(null);
+      setPendingRole(null);
+      setPendingMedia(null);
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : "Could not reopen this question.");
     }
   }
 
@@ -208,37 +302,6 @@ export function InterviewFlow() {
       setStage("pressure-question");
     } catch (err) {
       setFlowError(err instanceof Error ? err.message : "Could not enter pressure recording.");
-    }
-  }
-
-  async function handlePressureSubmit(payload: RecordingSubmitPayload) {
-    delete attemptIds.current.pressure;
-    setPendingMedia(payload);
-    setPendingRole("pressure");
-    setStage("pressure-analyzing");
-  }
-
-  async function onPressureAnalyzed() {
-    if (!sessionId || !pendingMedia || pendingRole !== "pressure") return;
-    try {
-      const id=attemptIds.current.pressure || (await createAttempt(sessionId,"pressure")).id;
-      attemptIds.current.pressure=id;
-      const result = await analyzeInterviewAttempt({
-        sessionId,
-        attemptId: id,
-        alreadyUploaded: uploaded.current[id],
-        onUploaded: () => { uploaded.current[id]=true; },
-        audioBlob: pendingMedia.audioBlob,
-        videoBlob: pendingMedia.videoBlob,
-      });
-      await waitForPhase(sessionId, ["pressure_analyzed"]);
-      setPressureAnalysis(result);
-      setPendingMedia(null);
-      setPendingRole(null);
-      setStage("pressure-result");
-    } catch (err) {
-      setFlowError(err instanceof Error ? err.message : "Pressure analysis failed.");
-      setStage("pressure-question");
     }
   }
 
@@ -281,42 +344,6 @@ export function InterviewFlow() {
     }
   }
 
-  async function handleRetrySubmit(payload: RecordingSubmitPayload) {
-    delete attemptIds.current.retry;
-    setPendingMedia(payload);
-    setPendingRole("retry");
-    setStage("retry-analyzing");
-  }
-
-  async function onRetryAnalyzed() {
-    if (!sessionId || !pendingMedia || pendingRole !== "retry") return;
-    try {
-      const id=attemptIds.current.retry || (await createAttempt(sessionId,"retry")).id;
-      attemptIds.current.retry=id;
-      const result = await analyzeInterviewAttempt({
-        sessionId,
-        attemptId: id,
-        alreadyUploaded: uploaded.current[id],
-        onUploaded: () => { uploaded.current[id]=true; },
-        audioBlob: pendingMedia.audioBlob,
-        videoBlob: pendingMedia.videoBlob,
-      });
-      const scored = await waitForPhase(sessionId, ["comparing", "profile_updated", "completed"]);
-      if (scored.phase === "comparing") {
-        await advanceSession(sessionId, "comparing");
-      }
-      const deltas = await fetchSessionComparison(sessionId);
-      setRetryAnalysis(result);
-      setImprovementDeltas(deltas);
-      setPendingMedia(null);
-      setPendingRole(null);
-      setStage("improvement");
-    } catch (err) {
-      setFlowError(err instanceof Error ? err.message : "Retry analysis failed.");
-      setStage("replay-question");
-    }
-  }
-
   async function finishSession() {
     if (sessionId) {
       try {
@@ -346,7 +373,7 @@ export function InterviewFlow() {
 
         {flowError && (
           <p className="mb-4 rounded-xl border border-rose/40 bg-rose-soft px-3.5 py-2.5 text-sm text-rose-ink">{flowError}
-            {pendingMedia && pendingRole && <button className="ml-3 font-semibold underline" onClick={()=>{ setFlowError(null);setStage(pendingRole==="baseline"?"baseline-analyzing":pendingRole==="pressure"?"pressure-analyzing":"retry-analyzing"); }}>Retry analysis</button>}
+
           </p>
         )}
 
@@ -360,6 +387,45 @@ export function InterviewFlow() {
             transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
           >
             <fieldset disabled={transitionPending} className="min-w-0 border-0 p-0">
+            {pendingRole && stage === `${pendingRole}-analyzing` && (
+              analysisError ? (
+                <Card className="mx-auto max-w-xl p-6">
+                  <h2 className="font-display text-2xl">Analysis paused</h2>
+                  <p role="alert" className="my-4 break-words text-sm text-ink-soft">{analysisError}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button onClick={() => { setAnalysisStep("saving"); setAnalysisError(null); }}>Retry analysis</Button>
+                    <Button variant="outline" onClick={() => void runTransition(recordAgain)}>Record again</Button>
+                    <Button variant="ghost" onClick={() => router.push("/dashboard")}>Dashboard</Button>
+                  </div>
+                </Card>
+              ) : (
+                <AnalyzingState stages={ANALYSIS_STAGES} step={analysisStep} preview={pendingMedia?.liveTranscript} onDone={analyzeRound} />
+              )
+            )}
+            {stage === "setup" && saved.length > 0 && (
+              <Card className="mb-6 p-5">
+                <h2 className="font-display text-xl">Resume an interview</h2>
+                <div className="mt-2 max-h-56 divide-y divide-line overflow-y-auto">
+                  {saved.map(item => (
+                    <div className="flex items-center justify-between gap-3 py-3" key={item.attempt_id}>
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">{item.topic}</p>
+                        <p className="text-xs text-ink-soft">
+                          <span className="capitalize">{item.role}</span> · {new Date(item.created_at).toLocaleString()}
+                        </p>
+                      </div>
+                      <Button size="sm" variant="outline" onClick={() => void runTransition(() => resumeRound(item))}>
+                        {{ complete: "View result", failed: "Retry analysis", queued: "Check progress", pending: "Submit saved" }[item.analysis_status]}
+                        <ArrowRight size={14} />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
+            {stage === "setup" && listError && (
+              <p className="mb-4 text-sm text-ink-soft">Couldn’t load saved interviews. <button className="underline" onClick={() => setRefresh(x => x + 1)}>Try again</button></p>
+            )}
             {stage === "setup" && (
               <SetupCard
                 topic={topic}
@@ -377,10 +443,9 @@ export function InterviewFlow() {
             {stage === "intro" && <IntroCard config={config} onStart={() => void runTransition(startBaselineRecording)} />}
 
             {stage === "baseline-question" && baselineQuestion && (
-              <RecordingPanel question={baselineQuestion} language={config.language} onSubmit={handleBaselineSubmit} />
+              <RecordingPanel question={baselineQuestion} language={config.language} onSubmit={(payload) => submitRound("baseline", payload)} />
             )}
 
-            {stage === "baseline-analyzing" && <AnalyzingState stages={ANALYSIS_STAGES} onDone={() => void onBaselineAnalyzed()} />}
 
             {stage === "baseline-result" && baselineAnalysis && (
               <ResultStep
@@ -395,10 +460,9 @@ export function InterviewFlow() {
             {stage === "pressure-intro" && <PressureIntroCard onStart={() => void runTransition(enterPressureRecording)} />}
 
             {stage === "pressure-question" && pressureQuestion && (
-              <RecordingPanel question={pressureQuestion} language={config.language} onSubmit={handlePressureSubmit} />
+              <RecordingPanel question={pressureQuestion} language={config.language} onSubmit={(payload) => submitRound("pressure", payload)} />
             )}
 
-            {stage === "pressure-analyzing" && <AnalyzingState stages={ANALYSIS_STAGES} onDone={() => void onPressureAnalyzed()} />}
 
             {stage === "pressure-result" && pressureAnalysis && (
               <ResultStep
@@ -431,10 +495,9 @@ export function InterviewFlow() {
             )}
 
             {stage === "replay-question" && replayQuestion && (
-              <RecordingPanel question={replayQuestion} language={config.language} onSubmit={handleRetrySubmit} />
+              <RecordingPanel question={replayQuestion} language={config.language} onSubmit={(payload) => submitRound("retry", payload)} />
             )}
 
-            {stage === "retry-analyzing" && <AnalyzingState stages={ANALYSIS_STAGES} onDone={() => void onRetryAnalyzed()} />}
 
             {stage === "improvement" && pressureAnalysis && retryAnalysis && improvementDeltas && (
               <ImprovementPanel

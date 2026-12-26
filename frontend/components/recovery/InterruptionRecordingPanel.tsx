@@ -6,8 +6,8 @@ import { Mic, ArrowRight, Zap } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
-
-const INTERRUPT_MARKER = " ... [interrupted] ... ";
+import { LiveCaptions, useLiveCaptions } from "@/components/shared/LiveCaptions";
+import { openResponseStream, recordResponse, type ResponseMedia, type ResponseRecorder } from "@/lib/recordResponse";
 
 export function InterruptionRecordingPanel({
   prompt,
@@ -18,41 +18,70 @@ export function InterruptionRecordingPanel({
 }) {
   const [phase, setPhase] = useState<"ready" | "typing-before" | "interrupted" | "typing-after" | "done">("ready");
   const [error, setError] = useState<string | null>(null);
-  const [blob, setBlob] = useState<Blob | null>(null);
+  const [media, setMedia] = useState<ResponseMedia | null>(null);
+  const [requesting, setRequesting] = useState(false);
+  const captions = useLiveCaptions("English");
   const [interruptionSec, setInterruptionSec] = useState<number | null>(null);
-  const [videoAvailable, setVideoAvailable] = useState(false);
   const stream = useRef<MediaStream | null>(null);
-  const recorder = useRef<MediaRecorder | null>(null);
-  const chunks = useRef<Blob[]>([]);
-  const started = useRef(0);
+  const recorder = useRef<ResponseRecorder | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const permissionRequest = useRef(0);
   useEffect(() => () => {
+    permissionRequest.current++;
     if (timer.current) clearTimeout(timer.current);
-    if (recorder.current?.state === "recording") recorder.current.stop();
-    stream.current?.getTracks().forEach((t) => t.stop());
+    recorder.current?.dispose();
+    stream.current?.getTracks().forEach((track) => track.stop());
   }, []);
+
   async function startRecording() {
+    if (requesting || recorder.current) return;
+    const request = ++permissionRequest.current;
+    setRequesting(true);
     setError(null);
+    setInterruptionSec(null);
+    function release() {
+      if (timer.current) clearTimeout(timer.current);
+      captions.stop();
+      recorder.current = null;
+      stream.current?.getTracks().forEach((track) => track.stop());
+      stream.current = null;
+    }
     try {
-      try { stream.current = await navigator.mediaDevices.getUserMedia({ audio: true, video: true }); }
-      catch { stream.current = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-      setVideoAvailable(stream.current.getVideoTracks().length>0);
-      const r = new MediaRecorder(stream.current);
-      recorder.current = r;
-      chunks.current = [];
-      r.ondataavailable = (e) => { if (e.data.size) chunks.current.push(e.data); };
-      r.onstop = () => { setBlob(new Blob(chunks.current, { type: r.mimeType })); setPhase("done"); stream.current?.getTracks().forEach((t) => t.stop()); };
-      r.start(250); started.current = performance.now(); setPhase("typing-before");
+      const source = await openResponseStream(() => request !== permissionRequest.current);
+      if (request !== permissionRequest.current) {
+        source.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      stream.current = source;
+      recorder.current = recordResponse(source, (result) => {
+        release();
+        setMedia(result);
+        setPhase("done");
+      }, (message) => {
+        release();
+        setError(message);
+        setPhase("ready");
+      });
+      const started = performance.now();
+      captions.start(source);
+      setPhase("typing-before");
       timer.current = setTimeout(() => {
-        setInterruptionSec((performance.now()-started.current)/1000);
+        setInterruptionSec((performance.now() - started) / 1000);
         setPhase("interrupted");
       }, 8000);
-    } catch (err) { setError(err instanceof Error ? err.message : "Microphone unavailable."); }
+    } catch (err) {
+      if (request !== permissionRequest.current) return;
+      release();
+      setError(err instanceof Error ? err.message : "Microphone unavailable.");
+    } finally {
+      if (request === permissionRequest.current) setRequesting(false);
+    }
   }
   function handleResume() { setPhase("typing-after"); }
   function finishRecording() {
     if (timer.current) clearTimeout(timer.current);
-    if (recorder.current?.state === "recording") recorder.current.stop();
+    captions.stop();
+    recorder.current?.stop();
   }
   return (
     <Card className="flex flex-col p-6 sm:p-8">
@@ -64,19 +93,9 @@ export function InterruptionRecordingPanel({
       <p className="font-display text-xl leading-snug text-ink">{prompt}</p>
 
       <div className="relative mt-5 min-h-[120px] rounded-xl border border-line bg-paper p-4">
-        <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted">
-          <Mic size={12} />
-          Response
-        </div>
-        <p className="text-sm leading-relaxed text-ink-soft">
-          {phase === "ready" ? (
-            <span className="text-muted">Your response will appear here as you speak…</span>
-          ) : (
-            <>
-              {phase === "done" ? "Recording ready for analysis." : "Recording your spoken response..."}
-            </>
-          )}
-        </p>
+        <fieldset disabled={requesting} className="min-w-0">
+          <LiveCaptions captions={captions} phase={phase === "ready" ? "ready" : phase === "done" ? "recorded" : "recording"} />
+        </fieldset>
 
         <AnimatePresence>
           {phase === "interrupted" && (
@@ -105,16 +124,21 @@ export function InterruptionRecordingPanel({
         <AnimatePresence mode="wait">
           {phase === "ready" && (
             <motion.div key="start" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-              <Button size="lg" onClick={startRecording}>
+              <Button size="lg" disabled={requesting} onClick={startRecording}>
                 <Mic size={16} />
-                Start answering
+                {requesting ? "Connecting microphone…" : "Start answering"}
               </Button>
             </motion.div>
           )}
           {phase === "typing-after" && <Button size="lg" variant="outline" onClick={finishRecording}>End response</Button>}
           {phase === "done" && (
             <motion.div key="submit" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}>
-              <Button size="lg" disabled={!blob || interruptionSec === null} onClick={() => blob && interruptionSec !== null && onSubmit({ audioBlob: blob, videoBlob: videoAvailable ? blob : null }, interruptionSec)}>
+              <Button
+                size="lg"
+                disabled={!media || interruptionSec === null}
+                onClick={() => media && interruptionSec !== null &&
+                  onSubmit({ ...media, liveTranscript: captions.transcript || undefined }, interruptionSec)}
+              >
                 Submit response
                 <ArrowRight size={16} />
               </Button>

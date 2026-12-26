@@ -21,6 +21,15 @@ function MetricRow({ label, value, suffix = "%" }: { label: string; value: numbe
 }
 
 export function AnalysisBreakdown({ analysis, headline }: { analysis: AttemptAnalysis; headline?: string }) {
+  const { voice } = analysis;
+  const words = analysis.wordTimestamps ?? [];
+  const events = voice.fillerEvents ?? [];
+  const pauses = voice.pauseEvents ?? words.flatMap((word, i) => {
+    const prev = words[i - 1];
+    if (!prev || word.start_sec - prev.end_sec < 0.5) return [];
+    if (events.some(e => e.start_sec != null && e.end_sec != null && e.start_sec < word.start_sec && e.end_sec > prev.end_sec)) return [];
+    return [{start_sec: prev.end_sec, end_sec: word.start_sec, duration_sec: word.start_sec - prev.end_sec, source: "word_gap" as const}];
+  });
   const stress = analysis.visual.stressScore;
   const stressVariant = (stress ?? 0) <= 30 ? "teal" : (stress ?? 0) <= 60 ? "amber" : "rose";
 
@@ -78,13 +87,13 @@ export function AnalysisBreakdown({ analysis, headline }: { analysis: AttemptAna
                 <div className="flex justify-between items-center">
                   <span className="text-ink-soft">Hesitations & Fillers</span>
                   <span className="font-mono font-semibold text-ink">
-                    {analysis.voice.fillerCount ?? "Not measured"} {analysis.voice.fillerRatePercent != null ? `(${analysis.voice.fillerRatePercent}/100)` : ""}
+                    {voice.fillerCount ?? (voice.lexicalFillerCount ? `${voice.lexicalFillerCount} in text` : "Not measured")} {analysis.voice.fillerRatePercent != null ? `(${analysis.voice.fillerRatePercent}/100)` : ""}
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
-                  <span className="text-ink-soft">Pause / Dead Air</span>
+                  <span className="text-ink-soft">Pauses</span>
                   <span className="font-mono font-semibold text-ink">
-                    {analysis.voice.pauseRatioPercent != null ? `${analysis.voice.pauseRatioPercent}%` : `${analysis.voice.pauseCount} pauses`}
+                    {voice.pauseCount ?? "Not measured"}{voice.pauseRatioPercent != null && ` · ${voice.pauseRatioPercent}% quiet`}
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
@@ -136,10 +145,42 @@ export function AnalysisBreakdown({ analysis, headline }: { analysis: AttemptAna
         </motion.div>
       </div>
 
-      {analysis.transcript && <Card className="p-5"><p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Recorded transcript</p><p className="text-sm leading-relaxed text-ink-soft">{analysis.wordTimestamps?.length ? analysis.wordTimestamps.map((word, index, words) => <span key={index}>{index>0 && word.start_sec-words[index-1].end_sec>.05 && <span className="mx-1 font-mono text-xs text-muted">[gap {(word.start_sec-words[index-1].end_sec).toFixed(2)}s]</span>}{word.word}{" "}</span>) : analysis.transcript}</p>
-        <p className="mt-3 text-xs text-muted">{analysis.voice.fillerDetectionStatus==="complete" ? "Fillers are estimated from recorded audio and transcript evidence. Word gaps may contain vocal hesitations." : "Audio filler detection is unavailable for this take; transcript matches alone cannot establish a complete count."}</p>
-        {!!analysis.voice.fillerEvents?.length && <div className="mt-3 flex flex-wrap gap-2">{analysis.voice.fillerEvents.map((event,index)=><span key={index} className="rounded-lg border border-line bg-paper-raised px-2 py-1 font-mono text-xs text-ink-soft" title={event.confidence==null ? "Transcript evidence" : `Audio model confidence: ${Math.round(event.confidence*100)}%`}>{event.text || "Vocal hesitation"}{event.start_sec!=null && event.end_sec!=null ? ` · ${event.start_sec.toFixed(2)}–${event.end_sec.toFixed(2)}s` : " · transcript"}</span>)}</div>}
-      </Card>}
+      {analysis.transcript && (
+        <Card className="p-5">
+          <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Recorded transcript</p>
+          <p className="text-[17px] leading-8 text-ink [overflow-wrap:anywhere]">
+            {words.length ? words.map((word, index) => {
+              const filler = events.some(e => e.text && e.start_sec != null && e.end_sec != null &&
+                e.start_sec < word.end_sec && e.end_sec > word.start_sec);
+              const gaps = pauses.filter(p => p.end_sec <= word.start_sec && p.end_sec > (words[index - 1]?.start_sec ?? 0));
+              return (
+                <span key={index}>
+                  {gaps.map(p => (
+                    <span key={p.start_sec} className="mx-1 inline-block rounded-md bg-lavender px-1.5 font-mono text-xs leading-6 text-lavender-ink">
+                      {p.source === "vad" ? "pause" : "gap"} {p.duration_sec.toFixed(1)}s
+                    </span>
+                  ))}
+                  {filler ? <mark className="rounded bg-amber-soft px-0.5 font-semibold text-amber-ink">{word.word}</mark> : word.word}{" "}
+                </span>
+              );
+            }) : analysis.transcript}
+          </p>
+          {events.length > 0 && (
+            <div className="mt-4 flex flex-wrap gap-2">
+              {events.map((event, index) => (
+                <span key={index} className="rounded-lg bg-amber-soft px-2.5 py-1 text-sm text-amber-ink">
+                  {event.text || "Vocal hesitation"}
+                  {event.start_sec != null && ` · ${event.start_sec.toFixed(1)}s`}
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="mt-3 text-xs leading-relaxed text-ink-soft">
+            {voice.fillerDetectionStatus === "complete" ? "Highlighted words and vocal hesitations are estimates from the transcript and audio." : "Only transcript matches are available for this recording."}
+            {pauses.some(p => p.source === "word_gap") && " Gaps of at least half a second between words may contain sounds. The pause count uses the audio."}
+          </p>
+        </Card>
+      )}
       {analysis.answerFeedback && <Card className="p-5"><p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Answer review</p><p className="text-sm text-ink-soft">{analysis.answerFeedback}</p>{analysis.referenceAnswer && <details className="mt-3 text-sm text-ink-soft"><summary className="cursor-pointer font-semibold text-ink">Example answer</summary><p className="mt-2">{analysis.referenceAnswer}</p></details>}</Card>}
       {/* 6. Actionable Improvements & Coaching Tips */}
       {analysis.improvements && analysis.improvements.length > 0 && (

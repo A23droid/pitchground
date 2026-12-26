@@ -290,12 +290,18 @@ def analyze_attempt_job(session_id: str, attempt_id: str) -> None:
                 download.unlink(missing_ok=True)
 
 
+def _scored_rounds(session: SessionModel) -> dict[str, Attempt]:
+    # A retried upload can leave unscored attempts for the same role.
+    return {a.role: a for a in sorted(session.attempts, key=lambda row: row.created_at)
+            if a.analysis_status == "complete" and a.metrics is not None}
+
+
 def run_diagnosis_pipeline(db: Session, session: SessionModel) -> None:
-    attempts = {a.role: a for a in session.attempts}
+    attempts = _scored_rounds(session)
     baseline_a = attempts.get("baseline")
     pressure_a = attempts.get("pressure")
     if not baseline_a or not pressure_a or not baseline_a.metrics or not pressure_a.metrics:
-        return
+        raise ValueError("Complete both the baseline and pressure rounds before diagnosis.")
     base_bundle = SignalBundle.model_validate_json(baseline_a.metrics.signal_bundle_json)
     press_bundle = SignalBundle.model_validate_json(pressure_a.metrics.signal_bundle_json)
     evidence, candidates = detect(base_bundle, press_bundle)
@@ -380,11 +386,11 @@ def run_diagnosis_pipeline(db: Session, session: SessionModel) -> None:
 
 
 def run_comparison_pipeline(db: Session, session: SessionModel) -> None:
-    attempts = {a.role: a for a in session.attempts}
+    attempts = _scored_rounds(session)
     pressure_a = attempts.get("pressure")
     retry_a = attempts.get("retry")
     if not pressure_a or not retry_a or not pressure_a.metrics or not retry_a.metrics:
-        return
+        raise ValueError("Complete both the pressure round and retry before comparing.")
     press_bundle = SignalBundle.model_validate_json(pressure_a.metrics.signal_bundle_json)
     retry_bundle = SignalBundle.model_validate_json(retry_a.metrics.signal_bundle_json)
     report = compare_attempts(press_bundle, retry_bundle)

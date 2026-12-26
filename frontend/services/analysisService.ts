@@ -1,4 +1,4 @@
-import type { AttemptAnalysis, AttemptStage, DiagnosisMetricDelta, FailureDiagnosis } from "@/lib/types";
+import type { AttemptAnalysis, DiagnosisMetricDelta, FailureDiagnosis } from "@/lib/types";
 import {
   completeAttempt,
   getAttempt,
@@ -8,30 +8,48 @@ import {
 import { signalBundleToAttemptAnalysis, mapDiagnosis, comparisonToDeltas } from "@/lib/signalMapper";
 import { getComparison, getDiagnosis } from "@/services/sessionService";
 
-export const ANALYSIS_STAGES = [
-  "Analyzing speech...",
-  "Analyzing communication...",
-  "Checking content...",
-] as const;
+export const ANALYSIS_STAGES = ["Analyzing your response"] as const;
 
-export const DIAGNOSIS_STAGES = ["Identifying failure pattern...", "Generating targeted challenge..."] as const;
+export const DIAGNOSIS_STAGES = ["Preparing your challenge"] as const;
 
-/** Interview path: upload + complete + wait + map SignalBundle. */
+export type AnalysisStep = "saving" | "uploading" | "submitting" | "queued" | "reconnecting" | "finishing";
+
 export async function analyzeInterviewAttempt(opts: {
   sessionId: string;
   attemptId: string;
-  audioBlob: Blob;
+  audioBlob?: Blob;
   videoBlob?: Blob | null;
-  alreadyUploaded?: boolean;
-  onUploaded?: () => void;
+  alreadyUploaded: boolean;
+  onUploaded: () => void;
+  onStep: (step: AnalysisStep) => void;
+  signal: AbortSignal;
 }): Promise<AttemptAnalysis> {
+  const { sessionId, attemptId, onStep, signal } = opts;
+  let submit = true;
   if (!opts.alreadyUploaded) {
-    await uploadAttemptMedia(opts.sessionId, opts.attemptId, opts.audioBlob, opts.videoBlob);
-    opts.onUploaded?.();
+    if (!opts.audioBlob) throw new Error("Choose a recording before submitting.");
+    onStep("uploading");
+    await uploadAttemptMedia(sessionId, attemptId, opts.audioBlob, opts.videoBlob);
+    opts.onUploaded();
+  } else {
+    // An interrupted POST may already have queued the recording. Check before retrying.
+    const saved = await getAttempt(sessionId, attemptId, signal);
+    if (saved.analysis_status === "complete" && saved.metrics) {
+      onStep("finishing");
+      return signalBundleToAttemptAnalysis(saved.metrics, attemptId);
+    }
+    submit = saved.analysis_status === "pending" || saved.analysis_status === "failed";
   }
-  await completeAttempt(opts.sessionId, opts.attemptId);
-  const attempt = await waitForAttemptComplete(opts.sessionId, opts.attemptId);
-  return signalBundleToAttemptAnalysis(attempt.metrics, opts.attemptId);
+  signal.throwIfAborted();
+  if (submit) {
+    onStep("submitting");
+    await completeAttempt(sessionId, attemptId);
+  }
+  onStep("queued");
+  const attempt = await waitForAttemptComplete(sessionId, attemptId, undefined, { signal, onPoll: onStep });
+  signal.throwIfAborted();
+  onStep("finishing");
+  return signalBundleToAttemptAnalysis(attempt.metrics, attemptId);
 }
 
 export async function fetchSessionDiagnosis(sessionId: string): Promise<FailureDiagnosis> {

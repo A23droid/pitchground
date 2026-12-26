@@ -39,6 +39,34 @@ def test_transcribed_and_audio_filler_evidence_is_not_double_counted():
     assert events[0].confidence==.91
 
 
+def test_stretched_fillers_keep_original_words_and_do_not_match_inside_words():
+    transcript = Transcript(text="Ummm, ahhh... uhhmm! mmhmm hmmm ehm. हम उम्मीद हम्म मतलब उम् उह")
+    assert [event.text for event in lexical_events(transcript)] == [
+        "Ummm", "ahhh", "uhhmm", "hmmm", "ehm", "हम्म", "मतलब", "उम्", "उह",
+    ]
+    assert lexical_events(Transcript(text="a I am human autumn hummus ahmed हम अमर उम्मीद")) == []
+
+
+def test_repeated_fillers_are_not_swallowed_by_one_long_waveform_event():
+    transcript = Transcript(text="Ummm ahhh", words=[
+        TranscriptWord(word="Ummm", start_sec=0.3, end_sec=0.6),
+        TranscriptWord(word="ahhh", start_sec=0.7, end_sec=1.1),
+    ])
+    audio = [FillerEvent(start_sec=0.3, end_sec=1.1, source="audio", confidence=.85)]
+    events = merge_evidence(audio, lexical_events(transcript))
+    assert [(e.text, e.source) for e in events] == [("Ummm", "audio+transcript"), ("ahhh", "transcript")]
+    assert audio[0].source == "audio"
+
+
+def test_discourse_marker_cannot_span_a_long_pause():
+    words = [TranscriptWord(word="I", start_sec=0, end_sec=.2),
+             TranscriptWord(word="mean", start_sec=1, end_sec=1.5)]
+    assert lexical_events(Transcript(text="I mean", words=words)) == []
+    words[1].start_sec = .3
+    event, = lexical_events(Transcript(text="I mean", words=words))
+    assert (event.text, event.start_sec, event.end_sec) == ("I mean", 0, 1.5)
+
+
 def test_unavailable_audio_detector_is_not_presented_as_zero():
     with patch('faster_whisper.audio.decode_audio',return_value=np.ones(16000,dtype=np.float32)),patch('app.ml.fillers.load_model',side_effect=RuntimeError('test-only missing model')):
         acoustic=FillerDetector().apply(AcousticSignals(),'fixture.wav',Transcript(text='a clear answer'))

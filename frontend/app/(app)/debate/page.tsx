@@ -12,6 +12,8 @@ import { Select } from "@/components/ui/Select";
 import { AnalyzingState } from "@/components/interview/AnalyzingState";
 import { DebateReportPanel } from "@/components/debate/DebateReportPanel";
 import { RecordingPanel } from "@/components/interview/RecordingPanel";
+import { LiveCaptions, useLiveCaptions } from "@/components/shared/LiveCaptions";
+import { openResponseStream, recordResponse, type ResponseMedia, type ResponseRecorder } from "@/lib/recordResponse";
 import { analyzeRecording, getPracticeReport, languageCode } from "@/services/practiceService";
 import { languages, difficulties } from "@/lib/practiceOptions";
 import {
@@ -169,16 +171,17 @@ export default function DebateArenaPage() {
     desktopVideoRef.current = node;
     if (node && streamRef.current) { node.srcObject = streamRef.current; void node.play().catch(() => {}); }
   }, []);
-  const mobileUserTranscriptRef = useRef<HTMLParagraphElement>(null);
+  const mobileUserTranscriptRef = useRef<HTMLDivElement>(null);
   const mobileAiTranscriptRef = useRef<HTMLParagraphElement>(null);
   const desktopUserTranscriptRef = useRef<HTMLDivElement>(null);
   const desktopAiTranscriptRef = useRef<HTMLDivElement>(null);
   const [cameraState, setCameraState] = useState<"pending" | "live" | "audio-only" | "unavailable">("pending");
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
+  const mediaRecorderRef = useRef<ResponseRecorder | null>(null);
+  const captions = useLiveCaptions(selectedLanguage);
+  const stopCaptions = captions.stop;
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [opponentAttempt,setOpponentAttempt]=useState(0);
-  const lastTake=useRef<{blob:Blob;prompt:string;role:string;language:string}|null>(null);
+  const lastTake = useRef<{ media: ResponseMedia; prompt: string; role: string; language: string } | null>(null);
 
   // Evaluation results
   const [analysisResult, setAnalysisResult] = useState<DebateAnalysis | null>(null);
@@ -198,6 +201,10 @@ export default function DebateArenaPage() {
   const activeTurnInfo = TURN_CONFIG[currentTurn];
   const isUserTurn = activeTurnInfo.speaker === "user";
   const isAiTurn = activeTurnInfo.speaker === "ai";
+  const responsePreview = userSpeechPhase === "finished" && userTypedTranscript ? userTypedTranscript : (
+    <LiveCaptions captions={captions} compact
+      phase={userSpeechPhase === "speaking" ? "recording" : userSpeechPhase === "ready" ? "ready" : "recorded"} />
+  );
 
   // Auto-scroll transcript boxes to the bottom on new content
   useEffect(() => {
@@ -223,43 +230,28 @@ export default function DebateArenaPage() {
     if (pageMode !== "arena") return;
 
     let cancelled = false;
-    const startCamera = async () => {
-      try {
-        let stream: MediaStream;
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-        } catch {
-          stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
-        }
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = stream;
-        if (mobileVideoRef.current) {
-          mobileVideoRef.current.srcObject = stream;
-        }
-        if (desktopVideoRef.current) {
-          desktopVideoRef.current.srcObject = stream;
-        }
-        setCameraState(stream.getVideoTracks().length ? "live" : "audio-only");
-      } catch {
-        if (!cancelled) setCameraState("unavailable");
+    openResponseStream(() => cancelled).then((stream) => {
+      if (cancelled) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
       }
-    };
-
-    if (typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function") {
-      startCamera();
-    } else {
-      setCameraState("unavailable");
-    }
+      streamRef.current = stream;
+      if (mobileVideoRef.current) mobileVideoRef.current.srcObject = stream;
+      if (desktopVideoRef.current) desktopVideoRef.current.srcObject = stream;
+      setCameraState(stream.getVideoTracks().length ? "live" : "audio-only");
+    }).catch(() => {
+      if (!cancelled) setCameraState("unavailable");
+    });
 
     return () => {
       cancelled = true;
+      stopCaptions();
+      mediaRecorderRef.current?.dispose();
+      mediaRecorderRef.current = null;
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     };
-  }, [pageMode]);
+  }, [pageMode, stopCaptions]);
 
   // Guard against video element ref assignment race
   useEffect(() => {
@@ -378,6 +370,7 @@ export default function DebateArenaPage() {
   }
 
   function startUserSpeaking() {
+    if (mediaRecorderRef.current || isTranscribing) return;
     stopOpponentVoice();
     if (!streamRef.current?.getAudioTracks().some((t) => t.readyState === "live")) {
       setFlowError("Allow microphone access before recording."); return;
@@ -387,43 +380,38 @@ export default function DebateArenaPage() {
     setSecondsLeft(activeTurnInfo.timeLimitSeconds);
     setUserTypedTranscript("");
 
-    if (streamRef.current && streamRef.current.getAudioTracks().length > 0) {
-      try {
-        audioChunksRef.current = [];
-        const recorder = new MediaRecorder(streamRef.current);
-        recorder.ondataavailable = (e) => {
-          if (e.data.size > 0) audioChunksRef.current.push(e.data);
-        };
-        recorder.onerror = () => {
-          setFlowError("Recording was interrupted. Please record your argument again.");
-          setUserSpeechPhase("ready"); setIsTranscribing(false);
-        };
-        recorder.onstop = async () => {
-          const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || "video/webm" });
-          setIsTranscribing(true);
-          try {
-            if (!sessionId) throw new Error("Start a session before recording.");
-            const role = currentTurn === "user-opening" ? "opening" : currentTurn === "user-rebuttal" ? "rebuttal" : "closing";
-            const prompt = currentTurn === "user-opening" ? selectedTopic.title : `${selectedTopic.title}. Respond to: ${debateHistory.aiCounter2 || debateHistory.aiCounter1 || ""}`;
-            lastTake.current={blob,prompt,role,language:languageCode(selectedLanguage)};
-            const completed = await analyzeRecording(sessionId, role, { audioBlob: blob,
-              videoBlob: blob.type.startsWith("video/") ? blob : null }, languageCode(selectedLanguage), prompt, undefined, true);
-            scoredAttempts.current.add(completed.id);
-            if (!completed.transcript?.text?.trim()) throw new Error("No usable speech detected. Record again.");
-            setUserTypedTranscript(completed.transcript.text);
-            spokenLanguageRef.current = completed.transcript.language;
-          } catch (err) {
-            setUserTypedTranscript("");
-            setUserSpeechPhase("ready");
-            setFlowError(err instanceof Error ? err.message : "Analysis failed. Record again.");
-          } finally { setIsTranscribing(false); }
-        };
-        mediaRecorderRef.current = recorder;
-        recorder.start(250);
-      } catch (err) {
+    lastTake.current = null;
+    try {
+      mediaRecorderRef.current = recordResponse(streamRef.current, async (media) => {
+        mediaRecorderRef.current = null;
+        stopCaptions();
+        setIsTranscribing(true);
+        try {
+          if (!sessionId) throw new Error("Start a session before recording.");
+          const role = currentTurn === "user-opening" ? "opening" : currentTurn === "user-rebuttal" ? "rebuttal" : "closing";
+          const prompt = currentTurn === "user-opening" ? selectedTopic.title : `${selectedTopic.title}. Respond to: ${debateHistory.aiCounter2 || debateHistory.aiCounter1 || ""}`;
+          lastTake.current = { media, prompt, role, language: languageCode(selectedLanguage) };
+          const completed = await analyzeRecording(sessionId, role, media, languageCode(selectedLanguage), prompt, undefined, true);
+          scoredAttempts.current.add(completed.id);
+          if (!completed.transcript?.text?.trim()) throw new Error("No usable speech detected. Record again.");
+          setUserTypedTranscript(completed.transcript.text);
+          spokenLanguageRef.current = completed.transcript.language;
+        } catch (err) {
+          setUserTypedTranscript("");
+          setUserSpeechPhase("ready");
+          setFlowError(err instanceof Error ? err.message : "Analysis failed. Record again.");
+        } finally { setIsTranscribing(false); }
+      }, (message) => {
+        mediaRecorderRef.current = null;
+        stopCaptions();
+        setFlowError(message);
         setUserSpeechPhase("ready");
-        setFlowError(err instanceof Error ? err.message : "Recording failed. Please retry.");
-      }
+        setIsTranscribing(false);
+      });
+      captions.start(streamRef.current);
+    } catch (err) {
+      setUserSpeechPhase("ready");
+      setFlowError(err instanceof Error ? err.message : "Recording failed. Please retry.");
     }
   }
 
@@ -432,7 +420,7 @@ export default function DebateArenaPage() {
     const take=lastTake.current;
     setFlowError(null);setIsTranscribing(true);
     try {
-      const result=await analyzeRecording(sessionId,take.role,{audioBlob:take.blob,videoBlob:take.blob.type.startsWith("video/")?take.blob:null},take.language,take.prompt,undefined,true);
+      const result=await analyzeRecording(sessionId,take.role,take.media,take.language,take.prompt,undefined,true);
       scoredAttempts.current.add(result.id);
       spokenLanguageRef.current = result.transcript.language;
       setUserTypedTranscript(result.transcript.text);setUserSpeechPhase("finished");
@@ -441,13 +429,12 @@ export default function DebateArenaPage() {
   }
 
   function finishUserSpeech() {
-    if (!mediaRecorderRef.current || mediaRecorderRef.current.state !== "recording") return;
+    if (!mediaRecorderRef.current) return;
     setIsTranscribing(true);
     setUserTypedTranscript("");
     setUserSpeechPhase("finished");
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
-      mediaRecorderRef.current.stop();
-    }
+    stopCaptions();
+    mediaRecorderRef.current.stop();
   }
 
   function submitUserTurn() {
@@ -861,26 +848,15 @@ export default function DebateArenaPage() {
                 {/* You */}
                 <div className="rounded-xl border border-line bg-paper-raised p-3">
                   <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-teal-ink">You</p>
-                  <p ref={mobileUserTranscriptRef} className="max-h-[140px] min-h-[40px] overflow-y-auto scroll-smooth text-xs leading-relaxed text-ink">
-                    {isUserTurn ? (
-                      userSpeechPhase === "ready" ? (
-                        <span className="italic text-muted">Tap &quot;Start Speaking&quot; below…</span>
-                      ) : (
-                        <>
-                          {userTypedTranscript}
-                          {userSpeechPhase === "speaking" && (
-                            <span className="animate-pulse font-mono font-bold text-teal">▍</span>
-                          )}
-                        </>
-                      )
-                    ) : (
+                  <div ref={mobileUserTranscriptRef} className="max-h-[140px] min-h-[40px] overflow-y-auto scroll-smooth text-xs leading-relaxed text-ink">
+                    {isUserTurn ? responsePreview : (
                       <span className="italic text-muted">
                         {debateHistory.userOpening
                           ? `"${debateHistory.userOpening.slice(0, 80)}…"`
                           : "Listening to AI…"}
                       </span>
                     )}
-                  </p>
+                  </div>
                 </div>
 
                 {/* AI */}
@@ -1056,20 +1032,7 @@ export default function DebateArenaPage() {
                       )}
                     </div>
                     <div ref={desktopUserTranscriptRef} className="max-h-[160px] min-h-[110px] overflow-y-auto scroll-smooth rounded-xl border border-line bg-paper p-3 text-xs leading-relaxed text-ink sm:text-sm">
-                      {isUserTurn ? (
-                        userSpeechPhase === "ready" ? (
-                          <span className="text-muted">
-                            Click &quot;Start Answering&quot; below to deliver your {activeTurnInfo.title.toLowerCase()}…
-                          </span>
-                        ) : (
-                          <>
-                            {userTypedTranscript}
-                            {userSpeechPhase === "speaking" && (
-                              <span className="animate-pulse font-mono font-bold text-teal">▍</span>
-                            )}
-                          </>
-                        )
-                      ) : (
+                      {isUserTurn ? responsePreview : (
                         <span className="text-muted italic">
                           {debateHistory.userRebuttal
                             ? `Your rebuttal: "${debateHistory.userRebuttal.slice(0, 100)}…"`
