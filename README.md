@@ -177,7 +177,7 @@ flowchart TD
 
     subgraph Data ["Persistence"]
         DB[("PostgreSQL / SQLite<br/>(SQLAlchemy + Alembic)")]
-        Storage[("Nhost Storage / Local Disk<br/>(Media blobs)")]
+        Storage[("Private Supabase Storage / Local Disk<br/>(Media blobs)")]
     end
 
     UI --> REST
@@ -219,7 +219,7 @@ pitchground/
 │   │   ├── repositories/      # Data access layer
 │   │   ├── schemas/           # Pydantic v2 validation contracts
 │   │   ├── services/          # Baselines, metrics verification, practice reports
-│   │   └── storage/           # Local filesystem and Nhost S3 storage adapters
+│   │   └── storage/           # Local filesystem and private Supabase Storage adapters
 │   ├── tests/                 # Full test suite (unit, integration, ML accuracy)
 │   ├── Dockerfile.sagemaker   # Production container for AWS SageMaker async inference
 │   ├── download_vision_models.py # Downloads MediaPipe task assets
@@ -321,7 +321,7 @@ Key environment variables in `backend/.env`:
 | `FRONTEND_URL` | `http://localhost:3000` | Frontend web origin for CORS and OAuth redirects. |
 | `BACKEND_URL` | `http://localhost:8000` | Public backend URL. |
 | `DATABASE_URL` | `sqlite:///./data/pitchground.db` | PostgreSQL or SQLite connection string. |
-| `STORAGE_BACKEND` | `local` | `local` (disk under `data/media/`) or `nhost` (S3). |
+| `STORAGE_BACKEND` | `local` | `local` (disk under `data/media/`) or `supabase` (private recordings). |
 | `GROQ_API_KEY` | *(recommended)* | API key for Groq Cloud ultra-fast inference. |
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Base model for question generation and answer review. |
 | `SARVAM_API_KEY` | *(optional)* | Key for Sarvam AI neural TTS used in debate arena. |
@@ -337,16 +337,16 @@ Key environment variables in `backend/.env`:
 
 Pitchground is designed for optimal cost and performance using a **split architecture**:
 
-- **Frontend:** Deployed to **Vercel** with automatic preview deployments and edge routing.
+- **Frontend** runs on Vercel Hobby with `NEXT_PUBLIC_API_URL` pointing to Render.
 - **Backend API:** Deployed to **Render** (512 MB lightweight instance) running `requirements-api.txt`.
 - **Heavy Multimodal ML:** Containerized on **AWS SageMaker Asynchronous Endpoints** via `Dockerfile.sagemaker`.
   - Automatically scales to zero instances when idle to eliminate compute costs.
   - Wakes up dynamically upon job enqueue.
-- **Database & Media:** Managed **Nhost PostgreSQL** and S3-compatible cloud storage.
+- **Database and recordings** use Supabase PostgreSQL and a private Supabase Storage bucket.
 
 For detailed deployment runbooks, see:
 - [AWS SageMaker Deployment Guide](docs/SAGEMAKER_DEPLOY.md)
-- [Nhost Database & Storage Setup](docs/NHOST_SETUP.md)
+- [Supabase database and recording storage](docs/SUPABASE.md)
 - [General Cloud Matrix](docs/DEPLOY.md)
 
 ---

@@ -6,7 +6,7 @@ from pathlib import Path
 from app.ml import sagemaker
 from app.ml.types import AnalysisConfig, SignalBundle
 from app.models import SessionEvent
-from app.storage.media import NHOST_PREFIX, resolve_local_path
+from app.storage.media import REMOTE_PREFIXES, resolve_local_path
 
 
 def submit_attempt(db, session, attempt):
@@ -24,7 +24,7 @@ def submit_attempt(db, session, attempt):
         paths = {}
         for kind, ref in (("audio", attempt.audio_path), ("video", attempt.video_path)):
             paths[kind] = resolve_local_path(ref) if ref else None
-            if ref and ref.startswith(NHOST_PREFIX) and paths[kind]:
+            if ref and ref.startswith(REMOTE_PREFIXES) and paths[kind]:
                 downloads.append(Path(paths[kind]))
         job = sagemaker.submit(session.learner_id, "attempt", paths["audio"], video_path=paths["video"],
             payload={"attempt_id": attempt.id, "language_hint": hint, "config": config.model_dump(),
