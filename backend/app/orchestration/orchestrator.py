@@ -4,7 +4,7 @@ import json
 import logging
 import tempfile
 from pathlib import Path
-from app.storage.media import resolve_local_path, NHOST_PREFIX
+from app.storage.media import resolve_local_path, REMOTE_PREFIXES
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
@@ -216,10 +216,10 @@ def analyze_attempt_job(session_id: str, attempt_id: str) -> None:
         key_points = rubric.get("key_points", [])
 
         local_audio = resolve_local_path(attempt.audio_path)
-        if attempt.audio_path.startswith(NHOST_PREFIX) and local_audio:
+        if attempt.audio_path.startswith(REMOTE_PREFIXES) and local_audio:
             downloads.append(Path(local_audio))
         local_video = resolve_local_path(attempt.video_path) if attempt.video_path else None
-        if attempt.video_path and attempt.video_path.startswith(NHOST_PREFIX) and local_video:
+        if attempt.video_path and attempt.video_path.startswith(REMOTE_PREFIXES) and local_video:
             downloads.append(Path(local_video))
         transcriber = get_transcriber()
         analyzer = get_analyzer()

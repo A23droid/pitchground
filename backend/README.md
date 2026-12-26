@@ -4,7 +4,7 @@ FastAPI backend: verified JWT/Google sign-in, five practice modes, local Faster-
 
 **Render 512 MB + AWS SageMaker:** follow [SAGEMAKER_DEPLOY.md](../docs/SAGEMAKER_DEPLOY.md). Install `requirements-api.txt` on Render and run the full model container on SageMaker. Local development still uses `requirements.txt` and `ML_EXECUTION_MODE=local`.
 
-**Database / media:** SQLite+local disk by default, or **Nhost Postgres + Storage** when configured. See [../docs/NHOST_SETUP.md](../docs/NHOST_SETUP.md).
+Local development defaults to SQLite and local files. The cloud API uses [Supabase PostgreSQL and private Storage](../docs/SUPABASE.md).
 
 ## Run locally
 
@@ -13,7 +13,7 @@ cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # fill keys + optional Nhost vars
+cp .env.example .env   # fill keys and choose the storage backend
 alembic upgrade head   # creates tables (SQLite or Postgres)
 uvicorn app.main:app --reload --port 8000
 ```

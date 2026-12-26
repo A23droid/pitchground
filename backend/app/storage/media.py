@@ -7,6 +7,7 @@ from typing import BinaryIO
 from pathlib import Path
 
 import httpx
+from starlette.concurrency import run_in_threadpool
 
 from app.config import (
     MEDIA_DIR,
@@ -17,7 +18,10 @@ from app.config import (
     nhost_storage_base_url,
 )
 
+from app.storage import supabase
+
 NHOST_PREFIX = "nhost://"
+REMOTE_PREFIXES = (NHOST_PREFIX, supabase.PREFIX)
 
 
 def attempt_dir(session_id: str, attempt_id: str) -> Path:
@@ -78,15 +82,21 @@ logger = logging.getLogger(__name__)
 
 
 async def save_upload(session_id: str, attempt_id: str, field: str, filename: str, data: bytes | BinaryIO) -> str:
+    if STORAGE_BACKEND == "supabase":
+        return await run_in_threadpool(supabase.upload, session_id, attempt_id, field, filename, data)
     if STORAGE_BACKEND == "nhost":
         return await _save_nhost(session_id, attempt_id, field, filename, data)
-    return await _save_local(session_id, attempt_id, field, filename, data)
+    if STORAGE_BACKEND == "local":
+        return await _save_local(session_id, attempt_id, field, filename, data)
+    raise RuntimeError("Unknown media storage backend.")
 
 
 def resolve_local_path(ref: str) -> str:
-    """Return a filesystem path for STT. Downloads Nhost objects to a temp file when needed."""
+    """Return a local path, downloading private cloud objects to temporary files."""
     if not ref:
         return ""
+    if ref.startswith(supabase.PREFIX):
+        return supabase.download(ref[len(supabase.PREFIX):])
     if not ref.startswith(NHOST_PREFIX):
         return ref
 
