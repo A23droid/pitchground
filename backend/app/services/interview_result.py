@@ -19,7 +19,7 @@ class ShortResponse(ValueError):
     pass
 
 
-def _review(db, session, attempt, rubric, transcript):
+def _review(db, session, attempt, rubric, transcript, provenance):
     # Reuse only a validated evaluation for the same learner and identical input.
     inputs = [attempt.prompt, rubric.get("reference_answer", ""), rubric.get("key_points", []),
               transcript.text, transcript.language]
@@ -36,8 +36,10 @@ def _review(db, session, attempt, rubric, transcript):
         if data.get("provenance", {}).get("review_input") == fingerprint:
             previous = (data.get("content") or {}).get("review")
             if previous:
+                if model := data["provenance"].get("answer_model"):
+                    provenance["answer_model"] = model
                 return previous, fingerprint
-    review = review_answer(*inputs)
+    review = review_answer(*inputs, provenance=provenance)
     db.add(SessionEvent(session_id=session.id, event_type=event_type,
                         payload_json=json.dumps({"attempt_id": attempt.id})))
     return review, fingerprint
@@ -53,8 +55,9 @@ def finalize_interview(db: Session, session: Practice, attempt: Attempt, bundle:
     rubric = json.loads(attempt.pressure_spec_json or "{}").get("answer_rubric", {})
     # The worker's legacy holistic scores have no verifiable per-criterion evidence.
     bundle.fused.structure = bundle.fused.content = None
+    bundle.provenance.pop("answer_model", None)
     try:
-        review, fingerprint = _review(db, session, attempt, rubric, bundle.transcript)
+        review, fingerprint = _review(db, session, attempt, rubric, bundle.transcript, bundle.provenance)
     except (AnswerReviewUnavailable, LLMError) as exc:
         if retry:
             raise

@@ -18,8 +18,8 @@ export function RecommendedNext({ profile }: { profile: LearnerProfile }) {
           <h3 className="font-display text-lg text-ink">Recommended next</h3>
           <p className="mt-1.5 text-[13px] leading-relaxed text-ink-soft break-words">{profile.recommendedNext.reason}</p>
         </div>
-        <Link href="/start" className="mt-5">
-          <Button className="w-full">Practice this weakness</Button>
+        <Link href={profile.recommendedNext.href} className="mt-5">
+          <Button className="w-full">{profile.recommendedNext.title}</Button>
         </Link>
       </Card>
 
@@ -54,10 +54,10 @@ export function RecommendedNext({ profile }: { profile: LearnerProfile }) {
         </div>
         <h3 className="font-display text-lg text-ink">Language performance</h3>
         <ul className="mt-3 flex flex-col gap-3">
-          {!profile.languagePatterns.length && <li className="text-sm text-muted">Complete a language diagnostic to compare delivery.</li>}
+          {!profile.languagePatterns.length && <li className="text-sm text-muted">Complete a recorded session to compare fluency and structure by language.</li>}
           {profile.languagePatterns.map((l) => (
             <li key={l.language} className="flex min-w-0 items-center justify-between gap-3">
-              <p className="min-w-0 truncate text-sm font-medium text-ink">{l.language}</p>
+              <p className="min-w-0 truncate text-sm font-medium text-ink" title="Fluency and structure">{l.language} · {l.score}/100</p>
               <Badge
                 variant={l.level === "Strong" ? "teal" : l.level === "Developing" ? "amber" : "rose"}
                 size="sm"

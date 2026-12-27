@@ -17,6 +17,8 @@ from app.storage.media import save_upload, resolve_local_path, REMOTE_PREFIXES
 from app.storage.upload_limits import validate_upload
 from app.ml import sagemaker
 from app.ml.speech_quality import SPEECH_PIPELINE_VERSION
+from app.services.performance import overall
+from app.services.verified_metrics import verified_bundle
 
 router = APIRouter(prefix="/v1/sessions/{session_id}/attempts", tags=["attempts"])
 
@@ -128,7 +130,8 @@ def retry_review(session_id: str, attempt_id: str, db: Session = Depends(get_db)
     if not attempt:
         raise HTTPException(404, "Attempt not found")
     try:
-        return retry_interview_review(db, session, attempt).model_dump()
+        bundle = retry_interview_review(db, session, attempt)
+        return {**bundle.model_dump(), "overall_score": overall(bundle, session.mode)}
     except ValueError as exc:
         db.rollback()
         raise HTTPException(409, "This saved response cannot be reviewed again.") from exc
@@ -170,6 +173,10 @@ def get_attempt(
     if attempt.analysis_status == "failed":
         events = db.query(SessionEvent).filter(SessionEvent.session_id == session.id, SessionEvent.event_type == "analysis_failed").order_by(SessionEvent.created_at.desc()).all()
         error = next((payload for event in events if (payload := json.loads(event.payload_json)).get("attempt_id") == attempt.id), None)
+    metrics = json.loads(attempt.metrics.signal_bundle_json) if attempt.metrics else None
+    if metrics is not None:
+        verified = verified_bundle(attempt.metrics) if attempt.analysis_status == "complete" else None
+        metrics["overall_score"] = overall(verified, session.mode) if verified and verified.attempt_id == attempt.id else None
     return {
         "analysis_error": error,
         "video_recorded": bool(attempt.video_path),
@@ -186,7 +193,7 @@ def get_attempt(
         }
         if attempt.transcript
         else None,
-        "metrics": json.loads(attempt.metrics.signal_bundle_json) if attempt.metrics else None,
+        "metrics": metrics,
         "evidence": evidence_list,
         "analysis_status": attempt.analysis_status,
     }

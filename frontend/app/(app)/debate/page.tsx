@@ -498,8 +498,7 @@ export default function DebateArenaPage() {
       }
       const res = await getPracticeReport<DebateAnalysis>(sessionId);
       setAnalysisResult(res.analysis); setDiagnosisResult(res.diagnosis); setChallengeResult(res.challenge);
-      await saveGenericSession({ sessionId, topic: selectedTopic.title, mode: "debate",
-        overallScore: res.analysis.overallScore, scoreDelta: 0, primaryWeakness: res.diagnosis.headline });
+      await saveGenericSession({ sessionId });
       setPageMode("report");
     } catch (err) {
       setFlowError(err instanceof Error ? err.message : "Report generation failed.");

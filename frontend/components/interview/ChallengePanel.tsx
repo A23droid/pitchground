@@ -47,7 +47,7 @@ export function ChallengePanel({ challenge, onPractice }: { challenge: TargetedC
           </div>
 
           <Button size="lg" className="mt-6 w-full sm:w-auto" onClick={onPractice}>
-            Practice this weakness
+            Practice this challenge
             <ArrowRight size={16} />
           </Button>
         </div>

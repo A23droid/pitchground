@@ -324,6 +324,8 @@ Key environment variables in `backend/.env`:
 | `STORAGE_BACKEND` | `local` | `local` (disk under `data/media/`) or `supabase` (private recordings). |
 | `GROQ_API_KEY` | *(recommended)* | API key for Groq Cloud ultra-fast inference. |
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Base model for question generation and answer review. |
+| `GEMINI_API_KEY` | *(optional, backend only)* | Enables [Gemini fallback](docs/GROQ_SETUP.md) when the primary LLM fails or returns unusable output. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Optional fallback model override. |
 | `SARVAM_API_KEY` | *(optional)* | Key for Sarvam AI neural TTS used in debate arena. |
 | `SARVAM_TTS_MODEL` | `bulbul:v3` | Sarvam TTS model identifier. |
 | `ML_ANALYZER` | `real` | Always set to `real` for full multimodal inference. |

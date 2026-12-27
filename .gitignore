@@ -45,11 +45,15 @@ yarn-error.log*
 
 # env files
 .env
+.env.*
+*.env
+*.env.*
 .env.local
 .env*.local
 backend/.env
 frontend/.env*
 !.env.example
+!*.env.example
 !backend/.env.example
 !frontend/.env.example
 

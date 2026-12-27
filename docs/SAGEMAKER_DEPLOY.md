@@ -84,6 +84,8 @@ SAGEMAKER_QUEUE_TIMEOUT_SECONDS=900
 
 Set `DATABASE_URL`, `JWT_SECRET`, CORS/frontend/backend URLs, Groq, Sarvam TTS and mail settings on Render. Use [Supabase PostgreSQL and private recording storage](SUPABASE.md) with `STORAGE_BACKEND=supabase`. Set `DEMO_AUTH=1` for guest practice. Guest recordings use the same AWS inference resources as signed-in practice. S3 stores temporary SageMaker input tickets and job results.
 
+For [Gemini fallback](GROQ_SETUP.md), set `GEMINI_API_KEY` on Render. A compatible SageMaker worker honors `defer_answer_review` and returns the measured signals and transcript to the API for LLM review. The key stays out of S3, the job payload and the frontend. Rebuild older worker images that lack support for deferred review.
+
 ## 5. Verify before switching users
 
 1. Confirm the SageMaker endpoint is `InService`, and CloudWatch `/aws/sagemaker/Endpoints/<endpoint-name>` has no startup/model-asset errors.

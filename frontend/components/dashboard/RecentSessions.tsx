@@ -52,10 +52,10 @@ export function RecentSessions({ sessions }: { sessions: RecentSessionSummary[] 
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              {s.scoreDelta !== 0 && (
-                <Badge variant={(s.scoreDelta ?? 0) > 0 ? "teal" : "amber"} size="sm" className="font-mono">
+              {s.scoreDelta !== null && s.scoreDelta !== 0 && (
+                <Badge variant={s.scoreDelta > 0 ? "teal" : "amber"} size="sm" className="font-mono">
                   <TrendingUp size={11} />
-                  {s.scoreDelta === null ? "—" : formatSigned(s.scoreDelta)}
+                  {formatSigned(s.scoreDelta)}
                 </Badge>
               )}
               <span className="w-10 text-right font-mono text-sm font-semibold text-ink">{s.overallScore ?? "—"}</span>

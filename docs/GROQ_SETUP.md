@@ -1,13 +1,13 @@
-# Groq configuration
+# Groq with optional Gemini fallback
 
 Set credentials only in `backend/.env`, then restart the backend. Do not paste credentials into frontend code, `NEXT_PUBLIC_*` variables, Git, or chat.
 
 One shared credential is enough:
 
 ```dotenv
-GROQ_API_KEY=your_server_side_key
+GROQ_API_KEY=
 GROQ_BASE_URL=https://api.groq.com/openai/v1
-GROQ_MODEL=your_available_model
+GROQ_MODEL=openai/gpt-oss-120b
 ```
 
 Optionally separate responsibilities:
@@ -21,13 +21,25 @@ Optionally separate responsibilities:
 
 An unset role key uses `GROQ_API_KEY`, then the legacy `OPENAI_API_KEY`. Optional `GROQ_QUESTIONS_MODEL`, `GROQ_ANSWERS_MODEL`, `GROQ_COACHING_MODEL` and `GROQ_DEBATE_MODEL` override `GROQ_MODEL`. Existing `OPENAI_BASE_URL`/`OPENAI_MODEL` deployments remain supported. Use one configuration scheme consistently; do not change a working legacy base URL independently of its key.
 
-Multiple keys in the same organization do not multiply its rate limits. Groq documents organization-level limits in its [rate-limit guide](https://console.groq.com/docs/rate-limits). The app does not rotate keys to bypass 429 responses: it respects Retry-After and exposes the failed stage. Brief transient connection/server failures get one retry using the same credential. Invalid credentials, JSON or scores never produce canned questions or invented review scores.
+## Enable Gemini
 
-`LLM_TIMEOUT_SECONDS` and `LLM_MAX_COMPLETION_TOKENS` configure provider requests. Keep limits suitable for the selected model and account. A failed analysis retains its uploaded recording and saved transcript; use Retry analysis after resolving the provider issue. Local speech and vision models do not use Groq API keys.
+1. Add `GEMINI_API_KEY` to the ignored `backend/.env` file for local use. Restart FastAPI after saving.
+2. For production, add the same variable under **Render → pitchground-backend → Environment**. Deploy the updated backend with the variable set. Keep Groq configured as the primary provider.
+3. Leave `GEMINI_MODEL` unset for [Gemini 3.5 Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite), or set it to a compatible model ID available to your Google project. Only the key is required.
+
+Use a [server-side key restricted to the Gemini API](https://ai.google.dev/gemini-api/docs/api-key). Keep credentials out of Vercel, frontend variables, URLs, screenshots, logs and example files. The backend uses a fixed Google HTTPS endpoint and sends the key in the `x-goog-api-key` header. Clear `GEMINI_API_KEY` and restart to disable fallback.
+
+Groq runs first for question generation, translation, answer evaluation, diagnosis, coaching, challenges and debate. A missing key, HTTP failure, timeout, empty response, invalid JSON or failed task validation triggers one Gemini request. Only the task input goes to Gemini, which can include a learner's transcript, rubric, conversation history and measured signals. Raw audio and video stay out of the LLM requests. Gemini usage is subject to your Google project's quota and billing settings.
+
+Each provider has its own cooldown. A Groq 429 skips further calls to the same primary model during its retry window. Groq is tried first again after the window. The app never rotates through other role credentials. Without Gemini, transient transport and server errors get one retry on the original credential. If both providers fail, the normal retry and saved-recording handling applies. A pressure round can reuse the learner's saved baseline question and rubric during an outage. No review scores are invented.
+
+For SageMaker jobs, a worker supporting `defer_answer_review` measures the recording and returns the transcript. With Gemini enabled, Render grades the transcript and recovery segments. The job manifest contains no LLM credentials. Existing workers that predate the deferral flag need an updated image for this behavior.
+
+`LLM_TIMEOUT_SECONDS` and `LLM_MAX_COMPLETION_TOKENS` configure provider requests. With Gemini enabled, the primary gets half the configured timeout and Gemini can use the remaining time. A failed analysis retains its uploaded recording and saved transcript. Use Retry analysis after resolving the provider issue. Local speech and vision models do not use Groq API keys.
 
 ## Spoken debate opponent
 
-Opponent replies use the existing Groq debate role; `GROQ_DEBATE_API_KEY` and `GROQ_DEBATE_MODEL` can override the shared configuration. Replies are validated and based on the latest recorded argument plus previous exchange. No new key is needed when the current Groq connection works.
+Opponent replies use the Groq debate role with optional Gemini fallback. `GROQ_DEBATE_API_KEY` and `GROQ_DEBATE_MODEL` can override the shared primary configuration. Replies are validated against the latest recorded argument and previous exchange.
 
 ## Sarvam opponent voice
 

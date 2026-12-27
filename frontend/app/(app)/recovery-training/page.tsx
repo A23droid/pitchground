@@ -41,7 +41,7 @@ export default function RecoveryTrainingPage() {
       const attempt = await analyzeRecording(sessionId, "recovery", pending, "en", prompt, interruptionSec);
       const data = await authJson<RecoveryResult>(`/v1/sessions/${sessionId}/attempts/${attempt.id}/recovery`);
       setResult(data);
-      await saveGenericSession({ sessionId, mode: "recovery-training", topic, overallScore: 0, scoreDelta: 0, primaryWeakness: "Recovery" });
+      await saveGenericSession({ sessionId });
       setStage("result");
     } catch (err) { setFlowError(err instanceof Error ? err.message : "Analysis failed. Record again."); setStage("question"); }
   }

@@ -135,8 +135,7 @@ export default function ImpromptuPage() {
       setAnalysisResult(res.analysis);
       setDiagnosisResult(res.diagnosis);
       setChallengeResult(res.challenge);
-      await saveGenericSession({ sessionId, topic: activeTopic.prompt, mode: "impromptu",
-        overallScore: res.analysis.overallScore, scoreDelta: 0, primaryWeakness: res.diagnosis.headline });
+      await saveGenericSession({ sessionId });
       setStage("report");
     } catch (err) {
       setFlowError(err instanceof Error ? err.message : "Analysis failed. Record again.");

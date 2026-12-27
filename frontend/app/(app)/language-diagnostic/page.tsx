@@ -108,8 +108,7 @@ export default function LanguageDiagnosticPage() {
       setComfortableResult(signalBundleToAttemptAnalysis(comfortable.metrics, comfortable.id));
       const english = signalBundleToAttemptAnalysis(attempt.metrics, attempt.id);
       setEnglishResult(english);
-      await saveGenericSession({ sessionId, mode: "language-diagnostic", topic: selectedTopic.title,
-        overallScore: english.overallScore, scoreDelta: 0, primaryWeakness: "Language comparison" });
+      await saveGenericSession({ sessionId });
       setStage("result");
     } catch (err) { setFlowError(err instanceof Error ? err.message : "Analysis failed."); setStage("english-question"); }
   }

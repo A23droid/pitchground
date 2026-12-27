@@ -13,4 +13,5 @@ def verified_bundle(metrics):
     return bundle
 
 def verified_attempts(attempts):
-    return [(a,b) for a in attempts if a.analysis_status=="complete" and (b:=verified_bundle(a.metrics)) is not None]
+    return [(a, b) for a in attempts if a.analysis_status == "complete"
+            and (b := verified_bundle(a.metrics)) is not None and b.attempt_id == a.id]

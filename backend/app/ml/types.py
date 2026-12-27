@@ -51,7 +51,7 @@ class AnalysisConfig(BaseModel):
     reference_answer: str = ""
     sample_fps: float = 5
     skip_vision: bool = True
-    # The API grades interviews once against the stored reference and rubric.
+    # The API can grade the saved transcript after the worker measures the recording.
     defer_answer_review: bool = False
     role: str = "baseline"
 

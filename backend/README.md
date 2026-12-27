@@ -85,7 +85,7 @@ From `backend` on Windows:
 .venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 
-Configure `JWT_SECRET`, `DATABASE_URL`, `FRONTEND_URL`, `BACKEND_URL`, `CORS_ORIGINS`, `GROQ_API_KEY`, `GROQ_BASE_URL`, `GROQ_MODEL` and storage settings in `backend/.env`. Existing `OPENAI_*` settings remain compatible. See [Groq setup](../docs/GROQ_SETUP.md) for optional separate question, answer, coaching and debate credentials. The frontend's `NEXT_PUBLIC_API_URL` must point to this backend. API keys never belong in public frontend environment variables.
+Configure `JWT_SECRET`, `DATABASE_URL`, `FRONTEND_URL`, `BACKEND_URL`, `CORS_ORIGINS`, `GROQ_API_KEY`, `GROQ_BASE_URL`, `GROQ_MODEL` and storage settings in `backend/.env`. Existing `OPENAI_*` settings remain compatible. Add `GEMINI_API_KEY` on the backend for [automatic Gemini fallback](../docs/GROQ_SETUP.md) across all LLM roles. The frontend's `NEXT_PUBLIC_API_URL` must point to this backend. API keys never belong in public frontend environment variables.
 
 A configured cloud database failure now stays visible; it no longer silently switches account data to SQLite. To deliberately use local development storage, configure an explicit SQLite `DATABASE_URL` and `STORAGE_BACKEND=local`.
 

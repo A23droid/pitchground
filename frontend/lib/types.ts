@@ -98,7 +98,7 @@ export interface AttemptAnalysis {
   voice: VoiceAnalysis;
   visual: VisualAnalysis;
   language: LanguageAnalysis;
-  overallScore: number;
+  overallScore: number | null;
   structureAvailable?: boolean;
   transcript?: string;
   wordTimestamps?: { word: string; start_sec: number; end_sec: number }[];
@@ -199,7 +199,8 @@ export interface PressurePattern {
 }
 
 export interface LanguagePattern {
-  language: Language;
+  language: string;
+  score: number;
   level: "Strong" | "Developing" | "Needs work";
 }
 
@@ -215,6 +216,7 @@ export interface RecommendedChallenge {
   title: string;
   reason: string;
   weakness: string;
+  href: string;
 }
 
 export interface LearnerProfile {
@@ -289,9 +291,9 @@ export interface DebateAnalysis {
   pressureHandling: number | null; // acoustic composure heuristic, not stress diagnosis
   languageFidelity: number | null; // estimated target-language script share
   codeSwitchingRatio: number | null; // estimated share outside target-language script
-  overallScore: number;
-  openingScore: number;
-  rebuttalScore: number;
+  overallScore: number | null;
+  openingScore: number | null;
+  rebuttalScore: number | null;
   keyObservation: string;
   visualPresence?: {
     eyeContact: number | null; // camera-orientation heuristic
@@ -346,7 +348,7 @@ export interface ImpromptuAnalysis {
   fillerCount: number | null;
   coherence: number | null;
   lexicalDiversity: number; // 0-100
-  overallScore: number;
+  overallScore: number | null;
   language: Language;
   codeSwitchingDetected: boolean | null;
   visualMetrics?: {

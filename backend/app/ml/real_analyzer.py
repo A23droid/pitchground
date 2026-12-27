@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from app.agents.llm_client import LLMError, settings_for
+from app.agents.llm_client import LLMError
 from app.ml.acoustic import AcousticExtractor
-from app.ml.content import ContentEvaluator
+from app.ml.content import ContentEvaluator, content_score
 from app.ml.language import LanguageExtractor
 from app.ml.protocols import AttemptAnalyzerProtocol
 from app.ml.scoring_policy import fluency_score, load_policy, weighted
@@ -37,7 +37,7 @@ class RealAnalyzer(AttemptAnalyzerProtocol):
             if visual is None: warnings.append("visual_measurements_unavailable")
         else: warnings.append("no_video")
         valid=bool(transcript.text.strip()) and acoustic.wpm>0 and acoustic.speech_duration_sec>0
-        provenance=dict(source="recorded_media",scoring_policy=policy,answer_model=settings_for("answers").model,
+        provenance=dict(source="recorded_media",scoring_policy=policy,
                         speech_pipeline=SPEECH_PIPELINE_VERSION, transcription=transcript.provenance,
                         filler_detection=acoustic.filler_detection,
                         modalities={"audio":valid,"video":visual is not None})
@@ -52,7 +52,7 @@ class RealAnalyzer(AttemptAnalyzerProtocol):
         if not config.defer_answer_review:
             content = self.content.validate_answer(transcript.text, config.question_prompt,
                                                    config.question_key_points, config.reference_answer,
-                                                   transcript.language)
+                                                   transcript.language, provenance=provenance)
             if content is None:
                 raise LLMError("invalid_response", "answers")
         fluency=fluency_score(acoustic.wpm, acoustic.pause_ratio, filler_rate, policy)
@@ -60,10 +60,9 @@ class RealAnalyzer(AttemptAnalyzerProtocol):
         composure=max(0,1-acoustic.energy_var/policy["energy_variability_reference"])
         presence=weighted(dict(camera_orientation=1-visual.gaze_away if visual and visual.gaze_away is not None else None,
                                head_orientation=1-visual.head_down if visual and visual.head_down is not None else None),policy["presence_weights"])
-        content_values=[x for x in (content.correctness,content.relevance,content.coverage) if x is not None] if content else []
         fused=FusedDimensions(fluency=fluency,composure=composure,presence=presence,
             structure=content.structure if content else None,language_stability=language.primary_ratio,
-            content=round(sum(content_values)/len(content_values),3) if content_values else None)
+            content=content_score(content) if content else None)
         return SignalBundle(attempt_id=media.attempt_id,transcript=transcript,acoustic=acoustic,
             language=language,visual=visual,content=content,fused=fused,provenance=provenance,
             quality=QualityFlags(audio_ok=True,video_ok=visual is not None,warnings=warnings))

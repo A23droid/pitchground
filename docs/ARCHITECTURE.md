@@ -18,7 +18,7 @@ These are closed. Change them only with an explicit team decision.
 |---|---|---|---|
 | 1 | Database | **SQLite** via SQLAlchemy + Alembic | Persist learner state without ops. Postgres is P1. |
 | 2 | Speech-to-text | **Whisper via OpenAI-compatible HTTP API**; local Whisper only if the API is unavailable | Transcription is required; GPU setup is not. |
-| 3 | LLM | **Single OpenAI-compatible provider** (`OPENAI_BASE_URL`, `OPENAI_API_KEY`, default model `gpt-4o-mini`) | Interviewer copy, diagnosis prose, challenge copy. One vendor. Groq/OpenAI/compatible hosts swap via base URL. |
+| 3 | LLM | **Groq with optional [Gemini fallback](GROQ_SETUP.md)** | Server-side question generation, rubric evaluation, diagnosis, coaching, translation and debate. Both providers use the same task validation. |
 | 4 | Phone role | **Paired capture accessory**; laptop is the interview + coach UI | Phone does not run models or choose the next question. Laptop webcam is a valid fallback. |
 | 5 | P0 languages | **`en` primary, `hi` secondary** (code-switch metrics between them) | One multilingual pair; not a full language matrix. |
 | 6 | Enums | SkillDimension / FailureCondition / TrainingObjective in [PRD_RECONCILIATION.md](PRD_RECONCILIATION.md) | Working names until PDF labels are confirmed. |
@@ -398,7 +398,7 @@ Mock 3–7 until the state machine is demoable. Commit after each step.
 
 ## 16. Demo architecture
 
-See [DEMO.md](DEMO.md). One laptop: FastAPI + SQLite + Next.js. Optional phone. Fixture path if the room is noisy. LLM-down fallback: canned strings; detector still runs.
+See [DEMO.md](DEMO.md). A local demo runs on FastAPI, SQLite and Next.js with optional phone capture. If both LLMs fail, the app retains available measurements and offers retry or uses an eligible saved question.
 
 ---
 

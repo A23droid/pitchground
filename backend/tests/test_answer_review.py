@@ -57,6 +57,28 @@ def test_joined_sentences_give_separate_verbatim_evidence(service):
     assert "".join(excerpts.values()) == raw
 
 
+def test_gemini_replaces_invalid_proof_and_keeps_the_saved_rubric(service, inputs, provider, monkeypatch):
+    import httpx
+    from app.agents import llm_client
+    monkeypatch.setattr(service, "chat_json", llm_client.chat_json)
+    monkeypatch.setattr(llm_client, "settings_for", lambda role:
+                        llm_client.LLMSettings("primary-test-only", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", 5, 2048))
+    monkeypatch.setenv("GEMINI_API_KEY", "secondary-test-only")
+    valid = provider.return_value
+    bad = {**valid, "clarity": {**valid["clarity"], "proof": 999}}
+    post = Mock(side_effect=[
+        httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(bad)}}]}),
+        httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(valid)}]}}]}),
+    ])
+    monkeypatch.setattr(llm_client.httpx, "post", post)
+    result = service.review_answer(**inputs)
+    assert result["clarity"]["proof"] in inputs["transcript"]
+    assert result["coverage"]["score"] == .5
+    primary, fallback = [call.kwargs["json"] for call in post.call_args_list]
+    assert primary["messages"][1]["content"] == fallback["contents"][0]["parts"][0]["text"]
+    assert primary["response_format"]["json_schema"]["schema"] == fallback["generationConfig"]["responseJsonSchema"]
+
+
 def test_exact_proofs_and_server_derived_scores(service, inputs, provider):
     result = service.review_answer(**inputs)
     assert provider.call_count == 1

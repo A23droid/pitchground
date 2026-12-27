@@ -24,6 +24,7 @@ def load_provider_secret():
     import boto3
     secret = json.loads(boto3.client("secretsmanager").get_secret_value(SecretId=arn)["SecretString"])
     allowed = {"GROQ_API_KEY", "GROQ_BASE_URL", "GROQ_MODEL", "GROQ_ANSWERS_API_KEY", "GROQ_ANSWERS_MODEL",
+               "GEMINI_API_KEY", "GEMINI_MODEL",
                "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL"}
     for key, value in secret.items():
         if key in allowed and isinstance(value, str):

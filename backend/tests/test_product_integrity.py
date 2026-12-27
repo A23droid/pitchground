@@ -283,8 +283,10 @@ def test_report_uses_persisted_takes_and_caches_coaching(client,headers):
         assert data["attempt_ids"]==[opening,closing]
         assert data["analysis"]["argumentation"] is None
         assert data["analysis"]["rebuttal"] is None
-        assert data["analysis"]["openingScore"]==33
-        assert data["analysis"]["rebuttalScore"]==67
+        # Neither response has content or structure evidence.
+        assert data["analysis"]["openingScore"] is None
+        assert data["analysis"]["rebuttalScore"] is None
+        assert data["analysis"]["overallScore"] is None
         assert data["challenge"]["prompt"]==generated["prompt_text"]
         assert data["diagnosis"]["confidence"] is None
         assert client.get(f"/v1/sessions/{sid}/report",headers=headers).json()==data
@@ -397,6 +399,44 @@ def test_guest_sessions_do_not_share_an_identity(client,monkeypatch):
     second=client.post("/auth/demo").json()
     assert first["learner_id"]!=second["learner_id"]
     assert first["email"]!=second["email"]
+
+
+def test_guest_can_resume_own_history_once_after_opt_in(client, monkeypatch, headers):
+    monkeypatch.setenv("DEMO_AUTH", "1")
+    resume = {"X-Pitchground-Guest": "resume"}
+    user = client.post("/auth/demo", headers=resume).json()
+    auth = {"Authorization": "Bearer " + user["token"]}
+    started = client.post("/v1/sessions", headers=auth, json={"topic": "Guest history"}).json()
+    assert client.post("/auth/demo/remember", headers=headers).status_code == 403
+    assert client.post("/auth/demo/remember").status_code == 401
+    saved = client.post("/auth/demo/remember", headers=auth)
+    assert saved.status_code == 200
+    assert "HttpOnly" in saved.headers["set-cookie"]
+    assert "SameSite=strict" in saved.headers["set-cookie"]
+    assert "Path=/auth/demo" in saved.headers["set-cookie"]
+    assert saved.headers["cache-control"] == "no-store"
+    assert client.post("/auth/demo").json()["learner_id"] != user["learner_id"]
+    returned = client.post("/auth/demo", headers=resume).json()
+    assert returned["learner_id"] == user["learner_id"]
+    profile_url = f"/v1/learners/{user['learner_id']}/profile"
+    profile = client.get(profile_url, headers={"Authorization": "Bearer " + returned["token"]}).json()
+    assert profile["recent_sessions"][0]["id"] == started["id"]
+    assert profile["sessions_completed"] == 0
+    # No opt-in on the next logout means no access to the prior guest.
+    fresh = client.post("/auth/demo", headers=resume).json()
+    assert fresh["learner_id"] != user["learner_id"]
+    assert client.get(profile_url, headers={"Authorization": "Bearer " + fresh["token"]}).status_code == 403
+
+
+def test_guest_resume_respects_disabled_demo_and_invalid_cookie(client, monkeypatch):
+    monkeypatch.setenv("DEMO_AUTH", "0")
+    assert client.post("/auth/demo/remember").status_code == 403
+    assert client.post("/auth/demo").status_code == 403
+    monkeypatch.setenv("DEMO_AUTH", "1")
+    client.cookies.set("pitchground_guest", "invalid", domain="testserver.local", path="/auth/demo")
+    response = client.post("/auth/demo", headers={"X-Pitchground-Guest": "resume"})
+    assert response.status_code == 200
+    assert "pitchground_guest" not in client.cookies
 
 
 def test_oauth_state_is_signed_expiring_and_browser_bound(client,monkeypatch):
@@ -530,6 +570,42 @@ def test_opponent_retries_wrong_language_then_rejects_it(client,headers):
         assert provider.call_count==2
     with patch('app.api.rest.debate.chat_json',return_value={'counter_argument':'An incorrect English reply.'}):
         assert client.post('/v1/debate/counter',headers=headers,json=payload).status_code==503
+
+
+def test_gemini_question_and_translation_are_saved_only_after_validation(client, headers, monkeypatch):
+    import httpx
+    from app.agents import llm_client
+    from app.models import Session as SessionModel
+
+    def fallback(data):
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(data)}]}}]})
+
+    question = dict(prompt_text="पौधों के लिए पानी क्यों जरूरी है?", key_points=["growth"],
+                    reference_answer="Water supports growth and nutrient transport.", expected_duration_sec=60)
+    translation = {"prompt": "Why do plants need water?"}
+    monkeypatch.setattr(llm_client, "settings_for", lambda role:
+                        llm_client.LLMSettings("primary-test-only", "https://provider.invalid", "model", 5, 1024))
+    monkeypatch.setenv("GEMINI_API_KEY", "secondary-test-only")
+    responses = [
+        httpx.Response(503), fallback(question),
+        httpx.Response(200, json={"choices": [{"message": {"content": '{"prompt":"   "}'}}]}), fallback(translation),
+    ]
+    with patch.object(llm_client.httpx, "post", side_effect=responses) as provider:
+        created = client.post("/v1/sessions", headers=headers, json={
+            "mode": "language-diagnostic", "topic": "Plants", "language": "Hindi"})
+        assert created.status_code == 201
+        assert "test-only" not in created.text and "reference_answer" not in created.text
+        session_id = created.json()["id"]
+        url = f"/v1/sessions/{session_id}/english-prompt"
+        assert client.post(url, headers=headers).json() == translation
+        assert client.post(url, headers=headers).json() == translation
+        assert provider.call_count == 4
+    with SessionLocal() as db:
+        saved = db.get(SessionModel, session_id).current_action_json
+        assert "test-only" not in saved
+        action = json.loads(saved)
+        assert action["answer_rubric"]["reference_answer"] == question["reference_answer"]
+        assert action["english_prompt"] == translation["prompt"]
 
 
 def test_language_prompt_translation_is_private_cached_and_preserves_rubric(client,headers):

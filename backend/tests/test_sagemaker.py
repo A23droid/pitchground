@@ -38,6 +38,7 @@ class FakeS3:
 
 @pytest.fixture
 def aws(monkeypatch, tmp_path):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     for key, value in {"ML_EXECUTION_MODE": "sagemaker", "AWS_REGION": "us-east-1",
         "SAGEMAKER_ENDPOINT_NAME": "test-ml", "SAGEMAKER_BUCKET": "test-pitchground",
         "SAGEMAKER_JOB_PREFIX": "pitchground/jobs", "SAGEMAKER_OUTPUT_PREFIX": "pitchground/results"}.items():
@@ -204,6 +205,54 @@ def test_all_modes_send_full_analysis_contract(aws, practice_db, mode):
     assert json.loads(attempt.pressure_spec_json)["sagemaker_job_id"] == manifest["job_id"]
 
 
+@pytest.mark.parametrize("mode", ["debate", "impromptu", "language-diagnostic", "recovery-training"])
+def test_render_only_gemini_reviews_remote_speech_without_sending_credentials(aws, practice_db, monkeypatch, mode):
+    import httpx
+    from app.agents import llm_client
+    from app.orchestration.sagemaker_jobs import submit_attempt, refresh_attempt
+    from app.ml.types import TranscriptWord
+    s3, _, audio = aws
+    db, _, practice, attempt = practice_db
+    practice.mode = mode
+    attempt.audio_path = str(audio)
+    attempt.pressure_spec_json = json.dumps({**json.loads(attempt.pressure_spec_json), "interruption_sec": 2})
+    db.commit()
+    monkeypatch.setenv("GEMINI_API_KEY", "secondary-test-only")
+    monkeypatch.setattr(llm_client, "settings_for", lambda role:
+                        llm_client.LLMSettings("primary-test-only", "https://provider.invalid", "model", 5, 1024))
+    submit_attempt(db, practice, attempt)
+    manifest = next(json.loads(v) for k, v in s3.objects.items() if k.endswith("request.json"))
+    assert manifest["payload"]["config"]["defer_answer_review"] is True
+    assert "test-only" not in json.dumps(manifest) + attempt.pressure_spec_json
+    bundle = fixture_bundle(attempt)
+    bundle.transcript.words.append(TranscriptWord(word="पौधों", start_sec=3, end_sec=4))
+    if mode == "recovery-training":
+        bundle.recovery = {"preInterruption": {"fluency": 77}, "postInterruption": {"fluency": 68},
+                           "recoverySeconds": 1}
+    s3.objects[f"pitchground/results/output/{manifest['job_id']}.out"] = json.dumps({
+        "version": 1, "job_id": manifest["job_id"], "result": bundle.model_dump()}).encode()
+    review = {"structure": .73, "correctness": .8, "relevance": .9, "coverage": .7, "specificity": .5,
+              "feedback": "अपना उदाहरण विस्तार से समझाएँ।"}
+    fallback = httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(review)}]}}]})
+    calls = 3 if mode == "recovery-training" else 1
+    post = Mock(side_effect=[httpx.Response(503), fallback] * calls)
+    monkeypatch.setattr(llm_client.httpx, "post", post)
+    refresh_attempt(db, practice, attempt)
+    refresh_attempt(db, practice, attempt)
+    assert post.call_count == 2 * calls
+    assert attempt.analysis_status == "complete"
+    data = json.loads(attempt.metrics.signal_bundle_json)
+    assert data["fused"]["content"] == .8
+    assert data["fused"]["structure"] == .73
+    assert data["content"]["feedback"] == review["feedback"]
+    assert data["provenance"]["answer_model"].startswith("gemini-")
+    assert "test-only" not in attempt.metrics.signal_bundle_json
+    if mode == "recovery-training":
+        assert data["recovery"]["preInterruption"] == {"structure": 73, "fluency": 77}
+        assert data["recovery"]["postInterruption"] == {"structure": 73, "fluency": 68}
+        assert data["recovery"]["relevanceMaintained"] is True
+
+
 def test_remote_result_advances_phase_and_persists_once(aws, practice_db):
     from app.orchestration.sagemaker_jobs import submit_attempt, refresh_attempt
     from app.models import ProfileSnapshot, TranscriptRow, AttemptMetrics
@@ -259,7 +308,8 @@ def test_evidence_saved_and_reused_across_pressure(aws, practice_db, monkeypatch
     monkeypatch.setattr("app.orchestration.orchestrator.render_prompt", Mock(return_value={
         "prompt_text": attempt.prompt, "reference_answer": "Water supports growth.", "key_points": ["growth"]}))
     store_analysis_bundle(db, practice, attempt, bundle)
-    evaluator.assert_called_once_with(attempt.prompt, "Water supports growth.", ["growth"], bundle.transcript.text, "hi")
+    evaluator.assert_called_once_with(attempt.prompt, "Water supports growth.", ["growth"], bundle.transcript.text, "hi",
+                                      provenance=bundle.provenance)
     body = AdvanceBody(from_phase="baseline_analyzed", baseline_attempt_id=attempt.id)
     assert advance(practice.id, body, db, learner)["phase"] == "pressure_prompt"
     assert advance(practice.id, body, db, learner)["phase"] == "pressure_prompt"

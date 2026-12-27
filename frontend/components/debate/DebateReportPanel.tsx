@@ -60,8 +60,8 @@ export function DebateReportPanel({
             <div className="text-right">
               <p className="text-xs font-semibold uppercase tracking-wider text-muted">Overall Debate</p>
               <p className="font-display text-3xl font-bold text-ink sm:text-4xl">
-                {analysis.overallScore}
-                <span className="text-sm font-normal text-muted">/100</span>
+                {analysis.overallScore ?? "—"}
+                <span className="text-sm font-normal text-muted">{analysis.overallScore == null ? " Analysis incomplete" : "/100"}</span>
               </p>
             </div>
           </div>
@@ -74,7 +74,7 @@ export function DebateReportPanel({
               <span className="text-xs font-semibold uppercase tracking-wide text-teal-ink">
                 Round 1: Opening Argument
               </span>
-              <span className="font-display text-xl font-bold text-teal-ink">{analysis.openingScore}%</span>
+              <span className="font-display text-xl font-bold text-teal-ink">{analysis.openingScore == null ? "—" : `${analysis.openingScore}%`}</span>
             </div>
             <p className="mt-1 text-xs text-ink-soft">
               Measured from your opening recording.
@@ -87,10 +87,12 @@ export function DebateReportPanel({
                 Round 2: Rebuttal & Defense
                 <TrendingDown size={14} className="text-amber" />
               </span>
-              <span className="font-display text-xl font-bold text-amber-ink">{analysis.rebuttalScore}%</span>
+              <span className="font-display text-xl font-bold text-amber-ink">{analysis.rebuttalScore == null ? "—" : `${analysis.rebuttalScore}%`}</span>
             </div>
             <p className="mt-1 text-xs text-ink-soft">
-              Overall score changed by {analysis.rebuttalScore - analysis.openingScore} points from your opening to your latest response.
+              {analysis.rebuttalScore == null || analysis.openingScore == null
+                ? "Both responses need complete analysis to compare overall scores."
+                : `Overall score changed by ${analysis.rebuttalScore - analysis.openingScore} points from your opening to your latest response.`}
             </p>
           </div>
         </div>

@@ -8,7 +8,7 @@ import { Logo } from "./Logo";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { cn } from "@/lib/utils";
-import { clearAuth } from "@/lib/auth";
+import { activeGuestToken, clearAuth, rememberGuest } from "@/lib/auth";
 import {
   LogOut,
   Menu,
@@ -35,6 +35,7 @@ export function Nav() {
   const pathname = usePathname();
   const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [savingGuest, setSavingGuest] = useState(false);
 
   // Close mobile drawer on route change or ESC
   useEffect(() => {
@@ -57,7 +58,20 @@ export function Nav() {
     };
   }, [mobileMenuOpen]);
 
-  function logout() {
+  async function logout() {
+    const guest = activeGuestToken();
+    if (guest && window.confirm(
+      "Keep guest progress on this browser for 30 days? Anyone using this browser can reopen it. Choose Cancel to sign out without saving access."
+    )) {
+      setSavingGuest(true);
+      try {
+        await rememberGuest(guest);
+      } catch {
+        if (!window.confirm("Could not save guest access. Sign out anyway? Choose Cancel to stay signed in and retry.")) return;
+      } finally {
+        setSavingGuest(false);
+      }
+    }
     clearAuth();
     setMobileMenuOpen(false);
     router.push("/");
@@ -92,6 +106,7 @@ export function Nav() {
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               onClick={logout}
+                disabled={savingGuest}
               className="hidden h-8 w-8 items-center justify-center rounded-full text-ink-soft transition-colors hover:bg-black/[0.05] hover:text-ink sm:flex"
               aria-label="Log out"
               title="Log out"
@@ -204,6 +219,7 @@ export function Nav() {
                 <button
                   type="button"
                   onClick={logout}
+                  disabled={savingGuest}
                   className="flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-medium text-ink-soft hover:bg-black/[0.04] hover:text-ink transition-colors"
                 >
                   <LogOut size={13} />

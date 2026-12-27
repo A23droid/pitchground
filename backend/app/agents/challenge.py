@@ -6,9 +6,17 @@ from app.agents.llm_client import chat_json
 
 
 class CoachingChallenge(BaseModel):
+    model_config = {"str_strip_whitespace": True}
     objective: str = Field(min_length=5, max_length=500)
     framework: list[str] = Field(min_length=1, max_length=6)
     coaching: str = Field(min_length=10, max_length=2000)
+
+
+def _challenge(data: dict) -> CoachingChallenge:
+    challenge = CoachingChallenge.model_validate(data)
+    if any(not step.strip() for step in challenge.framework):
+        raise ValueError("Empty coaching step")
+    return challenge
 
 
 def render_challenge(diagnosis: dict, bank_prompt: str, language: str = "en",
@@ -21,14 +29,12 @@ def render_challenge(diagnosis: dict, bank_prompt: str, language: str = "en",
         "difficulty. Do not invent metrics, historical sessions or improvement.",
         json.dumps(dict(diagnosis=diagnosis, question=bank_prompt, response=transcript,
                         language=language, difficulty=difficulty), ensure_ascii=False),
-        role="coaching",
+        role="coaching", validate=_challenge,
     )
     try:
-        challenge = CoachingChallenge.model_validate(out)
-        if any(not step.strip() for step in challenge.framework):
-            raise ValueError("Empty coaching step")
-    except (ValidationError, ValueError) as exc:
-        raise RuntimeError("Challenge generation is unavailable. Please retry.") from exc
+        challenge = _challenge(out)
+    except (ValidationError, ValueError):
+        raise RuntimeError("Challenge generation is unavailable. Please retry.") from None
     return {"prompt_text": bank_prompt, "framework": challenge.framework, "coaching": challenge.coaching,
             "training_spec": {"objective": challenge.objective, "difficulty": difficulty,
                               "language": language, "time_limit_sec": 20, "interruption": False,

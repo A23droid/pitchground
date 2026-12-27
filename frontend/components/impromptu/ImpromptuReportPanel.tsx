@@ -62,8 +62,8 @@ export function ImpromptuReportPanel({
           <div className="mt-4 sm:mt-0 sm:text-right w-full sm:w-auto border-t border-line pt-4 sm:border-0 sm:pt-0">
             <p className="text-xs font-semibold uppercase tracking-wider text-muted">Overall practice score</p>
             <p className="font-display text-3xl font-bold text-ink sm:text-4xl">
-              {analysis.overallScore}
-              <span className="text-sm font-normal text-muted">/100</span>
+              {analysis.overallScore ?? "—"}
+              <span className="text-sm font-normal text-muted">{analysis.overallScore == null ? " Analysis incomplete" : "/100"}</span>
             </p>
           </div>
         </div>

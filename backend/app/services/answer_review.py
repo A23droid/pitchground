@@ -182,7 +182,8 @@ def _checked_result(review: _Review, key_points: list[str], excerpts: dict[int, 
     return {**result, "coverage_details": details}
 
 
-def review_answer(prompt: str, reference: str, key_points: list[str], transcript: str, language: str) -> dict:
+def review_answer(prompt: str, reference: str, key_points: list[str], transcript: str, language: str,
+                  *, provenance: dict | None = None) -> dict:
     """Return a complete, evidence-checked review or raise without emitting speculative scores."""
     if not isinstance(prompt, str) or not prompt.strip():
         raise AnswerReviewUnavailable("missing_prompt")
@@ -202,10 +203,14 @@ def review_answer(prompt: str, reference: str, key_points: list[str], transcript
         "key_points": [{"index": i, "point": point} for i, point in enumerate(key_points, 1)],
         "feedback_language": feedback_language,
     }, ensure_ascii=False)
+    def checked(raw):
+        return _checked_result(_Review.model_validate(raw), key_points, excerpts, transcript, feedback_language)
+
     try:
         raw = chat_json(_SYSTEM, data, role="answers", temperature=0.0,
-                        response_schema=_provider_schema(excerpts, len(key_points)))
-        return _checked_result(_Review.model_validate(raw), key_points, excerpts, transcript, feedback_language)
+                        response_schema=_provider_schema(excerpts, len(key_points)),
+                        validate=checked, provenance=provenance)
+        return checked(raw)
     except LLMError as exc:
         # Discard any chained provider exception that might include request or response data.
         raise LLMError(exc.code, exc.role, exc.retry_after) from None

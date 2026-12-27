@@ -14,8 +14,8 @@ export function signalBundleToAttemptAnalysis(value: unknown, attemptId: string)
   const content=object(bundle.content), visual=object(bundle.visual), language=object(bundle.language), quality=object(bundle.quality);
   const fluency=pct(fused.fluency), wpm=number(acoustic.wpm);
   if (quality.audio_ok !== true || fluency===null || wpm===null) throw new Error("No valid recorded speech analysis is available.");
-  const scores=Object.values(fused).filter((v): v is number => number(v)!==null);
-  if (!scores.length) throw new Error("No measured dimensions are available.");
+  // Only the API can verify the scoring prerequisites and saved rubric.
+  const overall=number(bundle.overall_score);
   const transcript=object(bundle.transcript);
   // Keep the original text for proof validation. Only correct ASR spacing in the mapped copy.
   const original = text(transcript.text);
@@ -59,7 +59,7 @@ export function signalBundleToAttemptAnalysis(value: unknown, attemptId: string)
     language:{switches:number(languageEvidence.switch_count),target:text(languageEvidence.target),
       primaryLanguage:primary ? languageNames[primary] || primary : "Unknown",codeSwitchingDetected:number(language.code_switch_rate)===null ? null : Number(language.code_switch_rate)>0,
       englishArticulation:pct(language.primary_ratio)},
-    overallScore:Math.round(scores.reduce((a,b)=>a+b,0)/scores.length*100),
+    overallScore:overall !== null && overall >= 0 && overall <= 100 ? overall : null,
     structureAvailable:number(fused.structure)!==null,contentAvailable:content.validation_status==="llm_reviewed",
     visualAvailable:quality.video_ok===true && bundle.visual!==null,
     transcript:original && readableTranscript(original),wordTimestamps,

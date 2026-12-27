@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import json
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,8 +11,6 @@ from app.agents.llm_client import chat_json, LLMError
 from fastapi.responses import Response
 from app.services.opponent_voice import synthesize
 from app.services.debate_language import argument_language, matches_script
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/debate", tags=["debate"])
 
@@ -54,6 +51,7 @@ class DebateCounterRequest(BaseModel):
 
 
 class DebateCounterResponse(BaseModel):
+    model_config = {"str_strip_whitespace": True}
     counter_argument: str = Field(min_length=10,max_length=2000)
 
 
@@ -77,16 +75,21 @@ def generate_counter(body: DebateCounterRequest, learner: Learner = Depends(get_
     )
     user_prompt = json.dumps({**body.model_dump(),"opponent_position":opp_pos,"response_language":reply_language},ensure_ascii=False)
 
+    def validate(data):
+        reply = DebateCounterResponse.model_validate(data)
+        if not matches_script(reply.counter_argument, reply_language, body.user_transcript):
+            raise ValueError("Incorrect language")
+
     try:
         for _ in range(2):
-            res = chat_json(system_prompt, user_prompt, role="debate")
+            res = chat_json(system_prompt, user_prompt, role="debate", validate=validate)
             result=DebateCounterResponse.model_validate(res)
             if result.counter_argument.strip() and matches_script(result.counter_argument, reply_language, body.user_transcript):
                 return {"counter_argument":result.counter_argument.strip(), "language":reply_language}
             system_prompt += " Your previous reply used the wrong language. Respond entirely in the required native script."
     except LLMError:
         raise
-    except (ValidationError,TypeError,ValueError) as exc:
-        logger.warning("LLM debate counter generation failed: %s", exc)
+    except (ValidationError, TypeError, ValueError):
+        raise HTTPException(status_code=503, detail="Opponent generation is unavailable. Please retry.") from None
 
     raise HTTPException(status_code=503, detail="Opponent generation is unavailable. Please retry.")

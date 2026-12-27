@@ -18,7 +18,7 @@ export function ProfileHeader({ profile }: { profile: LearnerProfile }) {
         <div>
           <h1 className="font-display text-2xl text-ink">{profile.name}&apos;s communication profile</h1>
           <p className="mt-0.5 text-sm text-ink-soft">
-            {profile.sessionsCompleted} sessions · {profile.streakDays}-day streak
+            {profile.sessionsCompleted} completed {profile.sessionsCompleted === 1 ? "session" : "sessions"} · {profile.streakDays}-day streak
           </p>
         </div>
       </div>

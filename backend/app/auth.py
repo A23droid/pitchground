@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import time
 from datetime import datetime, timedelta
@@ -9,7 +10,7 @@ from urllib.parse import urlencode
 import httpx
 import jwt
 from dotenv import load_dotenv
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -32,6 +33,9 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
 
 OAUTH_STATE_COOKIE = "pitchground_oauth_state"
+GUEST_COOKIE = "pitchground_guest"
+GUEST_AUDIENCE = "pitchground-guest-resume"
+GUEST_LIFETIME = 30 * 24 * 60 * 60
 
 
 def _settings() -> dict[str, str]:
@@ -243,16 +247,62 @@ def google_callback(
     return response
 
 
-@router.post("/demo")
-def demo_login(db: Session = Depends(get_db)):
-    """Local/demo JWT so the interview loop works without Google."""
+def _require_guest_access():
     if os.getenv("DEMO_AUTH", "1") not in ("1", "true", "TRUE", "yes"):
         raise HTTPException(status_code=403, detail="Demo auth disabled.")
-    email = f"guest-{secrets.token_hex(16)}@practice.invalid"
-    name = "Guest learner"
-    learner = _upsert_learner(db, email=email, name=name)
-    token = _issue_token(name=name, email=email, sub=f"demo:{learner.id}")
-    return {"token": token, "name": name, "email": email, "learner_id": learner.id}
+    secret = os.getenv("JWT_SECRET", "")
+    if not secret:
+        raise HTTPException(status_code=503, detail="Sign-in is not configured.")
+    return secret
+
+
+def _guest(db: Session, learner_id: str) -> Learner | None:
+    learner = db.get(Learner, learner_id)
+    if learner and re.fullmatch(r"guest-[0-9a-f]{32}@practice\.invalid", learner.email):
+        return learner
+    return None
+
+
+@router.post("/demo/remember")
+def remember_guest(request: Request, response: Response, db: Session = Depends(get_db)):
+    """A guest can opt in at logout, including a guest from before this feature."""
+    secret = _require_guest_access()
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status_code=401, detail="Sign in as a guest first.")
+    user = decode_user(token)
+    learner = _guest(db, user["sub"][5:]) if user["sub"].startswith("demo:") else None
+    if not learner or learner.email != user["email"]:
+        raise HTTPException(status_code=403, detail="Only guest practice can be remembered.")
+    ticket = jwt.encode({"aud": GUEST_AUDIENCE, "sub": learner.id, "exp": int(time.time()) + GUEST_LIFETIME},
+                        secret, algorithm="HS256")
+    response.set_cookie(GUEST_COOKIE, ticket, max_age=GUEST_LIFETIME, path="/auth/demo",
+                        httponly=True, samesite="strict", secure=request.url.scheme == "https"
+                        or os.getenv("FRONTEND_URL", "").startswith("https://"))
+    response.headers["Cache-Control"] = "no-store"
+    return {"remembered": True}
+
+
+@router.post("/demo")
+def demo_login(request: Request, response: Response, db: Session = Depends(get_db)):
+    secret = _require_guest_access()
+    response.headers["Cache-Control"] = "no-store"
+    learner = None
+    ticket = request.cookies.get(GUEST_COOKIE)
+    if ticket and request.headers.get("X-Pitchground-Guest") == "resume":
+        try:
+            data = jwt.decode(ticket, secret, algorithms=["HS256"], audience=GUEST_AUDIENCE,
+                              options={"require": ["aud", "sub", "exp"]})
+            learner = _guest(db, data["sub"])
+        except jwt.PyJWTError:
+            pass
+        # The next logout must make a fresh choice, including on shared devices.
+        response.delete_cookie(GUEST_COOKIE, path="/auth/demo", httponly=True, samesite="strict")
+    if learner is None:
+        learner = _upsert_learner(db, email=f"guest-{secrets.token_hex(16)}@practice.invalid",
+                                  name="Guest learner")
+    token = _issue_token(name=learner.display_name, email=learner.email, sub=f"demo:{learner.id}")
+    return {"token": token, "name": learner.display_name, "email": learner.email, "learner_id": learner.id}
 
 
 @router.get("/me")

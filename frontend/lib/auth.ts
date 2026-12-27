@@ -1,4 +1,4 @@
-import { API_URL, clearToken, getToken, setToken } from "@/lib/api";
+import { API_URL, clearToken, getToken, RequestError, setToken } from "@/lib/api";
 
 export { getToken, setToken, clearToken };
 
@@ -52,7 +52,17 @@ export function googleAuthUrl(next = "/dashboard"): string {
 }
 
 export async function loginWithDemo(): Promise<AuthSession> {
-  const res = await fetch(`${API_URL}/auth/demo`, { method: "POST" });
+  const active = activeGuestToken();
+  if (active) {
+    // Opening /login directly must not replace an active guest's history.
+    try {
+      return await completeTokenLogin(active);
+    } catch (error) {
+      if (!(error instanceof RequestError) || ![401, 403].includes(error.status)) throw error;
+      clearAuth();
+    }
+  }
+  const res = await fetch("/auth/demo", { method: "POST", headers: { "X-Pitchground-Guest": "resume" } });
   if (!res.ok) throw new Error("Demo login failed");
   const data = (await res.json()) as { token: string; name: string; email: string; learner_id: string };
   setToken(data.token);
@@ -65,7 +75,7 @@ export async function completeTokenLogin(token: string): Promise<AuthSession> {
   const res = await fetch(`${API_URL}/auth/me`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error("Invalid session");
+  if (!res.ok) throw new RequestError("Invalid session", res.status);
   const data = (await res.json()) as { name: string; email: string; learner_id: string };
   setToken(token);
   const session = { name: data.name, email: data.email, learnerId: data.learner_id };
@@ -75,4 +85,17 @@ export async function completeTokenLogin(token: string): Promise<AuthSession> {
 
 export function hasBackendSession(): boolean {
   return Boolean(getToken());
+}
+
+export function activeGuestToken(): string | null {
+  return /^guest-[0-9a-f]{32}@practice\.invalid$/.test(getAuth()?.email ?? "") ? getToken() : null;
+}
+
+export async function rememberGuest(token: string) {
+  const res = await fetch("/auth/demo/remember", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok || !(await res.json()).remembered) throw new Error("Could not remember guest practice.");
 }

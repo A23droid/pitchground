@@ -16,8 +16,8 @@ export function ImprovementPanel({
   onDone,
 }: {
   deltas: DiagnosisMetricDelta[];
-  scoreBefore: number;
-  scoreAfter: number;
+  scoreBefore: number | null;
+  scoreAfter: number | null;
   onDone: () => void;
 }) {
   return (
@@ -29,7 +29,8 @@ export function ImprovementPanel({
             Same pressure. Different result.
           </Badge>
           <h2 className="font-display text-2xl text-ink sm:text-[1.8rem]">
-            {scoreAfter > scoreBefore ? "Your overall score increased under the same pressure." : scoreAfter < scoreBefore ? "Your overall score decreased under the same pressure." : "Your overall score stayed the same under pressure."}
+            {scoreBefore == null || scoreAfter == null ? "Both rounds need complete analysis to compare overall scores."
+              : scoreAfter > scoreBefore ? "Your overall score increased under the same pressure." : scoreAfter < scoreBefore ? "Your overall score decreased under the same pressure." : "Your overall score stayed the same under pressure."}
           </h2>
           <div className="mt-5 flex items-center justify-center gap-5">
             <ScorePill label="Before" value={scoreBefore} tone="rose" />
@@ -62,7 +63,7 @@ export function ImprovementPanel({
   );
 }
 
-function ScorePill({ label, value, tone }: { label: string; value: number; tone: "rose" | "teal" }) {
+function ScorePill({ label, value, tone }: { label: string; value: number | null; tone: "rose" | "teal" }) {
   return (
     <div className="flex flex-col items-center gap-1">
       <span
@@ -72,7 +73,7 @@ function ScorePill({ label, value, tone }: { label: string; value: number; tone:
             : "flex h-16 w-16 items-center justify-center rounded-full bg-rose font-mono text-xl font-bold text-white"
         }
       >
-        {value}
+        {value ?? "—"}
       </span>
       <span className="text-xs font-medium text-ink-soft">{label}</span>
     </div>

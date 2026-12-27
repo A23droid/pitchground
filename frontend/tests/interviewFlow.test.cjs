@@ -25,8 +25,80 @@ function services(responses) {
   }
   const session = load("@/services/sessionService");
   const analysis = load("@/services/analysisService");
-  return { requests, session, analysis, mapper: load("@/lib/signalMapper") };
+  modules["@/lib/auth"] = { getAuth: () => ({ learnerId: "profile-test" }) };
+  return { requests, session, analysis, mapper: load("@/lib/signalMapper"), learner: load("@/services/learnerService"),
+    structureProgress: load("@/lib/structureProgress").structureProgress };
 }
+
+test("structure chart uses only measured scores and describes the observed change", () => {
+  const { structureProgress } = services([]);
+  const chart = (...scores) => structureProgress(scores.map((structure, i) => ({ structure, sessionLabel: "S" + (i + 1) })));
+  assert.match(chart().description, /Complete a recorded session/);
+  assert.match(chart(null).description, /No structure score/);
+  assert.equal(chart(0, null).description, "Your latest structure score was 0/100.");
+  assert.deepEqual(chart(60, null, 75).points.map(p => p.sessionLabel), ["S1", "S3"]);
+  assert.match(chart(60, null, 75).description, /15 points higher/);
+  assert.match(chart(80, 79).description, /1 point lower/);
+  assert.match(chart(68, 68).description, /matched/);
+});
+
+test("new guests see a neutral start action and no invented measurements", async () => {
+  const { learner } = services([{ body: { display_name: "Guest learner", sessions_completed: 0,
+    scored_sessions: 0, streak_days: 0, progress: [], pressure_drops: [], dimensions: [],
+    language_scores: [], recent_sessions: [], recommendation: null } }]);
+  const profile = await learner.getLearnerProfile();
+  assert.equal(profile.recommendedNext.title, "Start training");
+  assert.equal(profile.recommendedNext.weakness, "");
+  for (const key of ["progress", "strengths", "weaknesses", "pressurePatterns", "languagePatterns"]) {
+    assert.deepEqual(profile[key], []);
+  }
+});
+
+test("incomplete analysis never becomes an overall score, and a verified zero is retained", () => {
+  const { mapper } = services([]);
+  const bundle = { quality: { audio_ok: true }, acoustic: { wpm: 184 },
+    fused: { fluency: .985, composure: .906, language_stability: 1 }, overall_score: null };
+  assert.equal(mapper.signalBundleToAttemptAnalysis(bundle, "a").overallScore, null);
+  assert.equal(mapper.signalBundleToAttemptAnalysis({ ...bundle, overall_score: undefined }, "a").overallScore, null);
+  assert.equal(mapper.signalBundleToAttemptAnalysis({ ...bundle, overall_score: 0 }, "a").overallScore, 0);
+});
+
+test("a stale score or recommendation cannot override a profile with no scored sessions", async () => {
+  const { learner } = services([{ body: {
+    display_name: "Learner", sessions_completed: 1, scored_sessions: 0, streak_days: 1,
+    dimensions: [], progress: [], pressure_drops: [], language_scores: [],
+    recommendation: { weakness: "structure", mode: "impromptu", reason: "Stale recommendation" },
+    recent_sessions: [{ id: "a", phase: "completed", metrics_verified: true, overall_score: 96, score_delta: 5 }],
+  } }]);
+  const [profile, sessions] = await Promise.all([learner.getLearnerProfile(), learner.getRecentSessions()]);
+  assert.equal(profile.recommendedNext.title, "Continue training");
+  assert.equal(sessions[0].overallScore, null);
+  assert.equal(sessions[0].scoreDelta, null);
+});
+
+test("only verified delivery data and recurring recommendations populate the profile", async () => {
+  const data = { display_name: "Learner", sessions_completed: 2, scored_sessions: 2, streak_days: 1,
+    progress: [], pressure_drops: [], dimensions: [{ id: "content", score: 20, n: 1 }],
+    language_scores: [{ language: "hi", score: 100 }, { language: "en", score: 42, sessions: 2, basis: "fluency_structure" }],
+    recommendation: { weakness: "fluency", mode: "impromptu", reason: "Fluency fell in two recent sessions." },
+    recent_sessions: [
+      { id: "a", phase: "completed", metrics_verified: true, overall_score: 0, score_delta: 0 },
+      { id: "b", phase: "completed", metrics_verified: true, overall_score: null, score_delta: 12 },
+      { id: "c", phase: "pressure_recording", metrics_verified: true, overall_score: 91, score_delta: 8 },
+    ] };
+  const { learner } = services([{ body: data }, { body: { ...data, recommendation: null } }]);
+  const [profile, sessions] = await Promise.all([learner.getLearnerProfile(), learner.getRecentSessions()]);
+  assert.deepEqual(profile.languagePatterns, [{ language: "English", level: "Needs work", score: 42 }]);
+  assert.equal(profile.recommendedNext.href, "/impromptu");
+  assert.equal(profile.recommendedNext.weakness, "Fluency");
+  assert.deepEqual(sessions.map(s => [s.status, s.overallScore, s.scoreDelta]),
+    [["completed", 0, 0], ["completed", null, null], ["in-progress", null, null]]);
+  assert.equal(sessions[1].primaryWeakness, "Analysis incomplete");
+  assert.equal(sessions[2].primaryWeakness, "In progress");
+  const neutral = await learner.getLearnerProfile();
+  assert.equal(neutral.recommendedNext.weakness, "");
+  assert.equal(neutral.recommendedNext.href, "/start");
+});
 
 test("clarity is independently verified and missing visual evidence is never replaced by a perfect posture score", () => {
   const { mapper } = services([]);
