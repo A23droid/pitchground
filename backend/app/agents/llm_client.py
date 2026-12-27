@@ -54,7 +54,8 @@ def _retry_seconds(value: str | None) -> int:
     return 60
 
 
-def chat_json(system: str, user: str, *, role: LLMRole = "coaching", temperature: float = 0.3) -> dict[str, Any]:
+def chat_json(system: str, user: str, *, role: LLMRole = "coaching", temperature: float = 0.3,
+              response_schema: dict[str, Any] | None = None) -> dict[str, Any]:
     cfg = settings_for(role)
     if not cfg.api_key: raise LLMError("not_configured", role)
     bucket = (cfg.base_url, cfg.model)
@@ -65,6 +66,11 @@ def chat_json(system: str, user: str, *, role: LLMRole = "coaching", temperature
                "max_completion_tokens": cfg.max_tokens,
                "response_format": {"type": "json_object"},
                "messages": [{"role":"system","content":system},{"role":"user","content":user}]}
+    if (response_schema and cfg.base_url == "https://api.groq.com/openai/v1"
+            and cfg.model in {"openai/gpt-oss-120b", "openai/gpt-oss-20b"}):
+        payload["response_format"] = {"type": "json_schema", "json_schema": {
+            "name": "interview_review", "strict": True, "schema": response_schema,
+        }}
     # Retry only transient transport/5xx failures, using the SAME configured credential.
     for attempt in range(2):
         try:

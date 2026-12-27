@@ -197,6 +197,7 @@ def test_all_modes_send_full_analysis_contract(aws, practice_db, mode):
     payload = manifest["payload"]
     assert payload["config"]["question_key_points"] == ["growth"]
     assert payload["config"]["reference_answer"] == "Water supports growth."
+    assert payload["config"]["defer_answer_review"] == (mode == "interview")
     assert payload["language_hint"] == "hi"
     assert payload["recovery"] == (mode == "recovery-training")
     assert attempt.analysis_status == "queued"
@@ -276,6 +277,60 @@ def test_evidence_saved_and_reused_across_pressure(aws, practice_db, monkeypatch
     comparison = json.loads(event.payload_json)
     assert comparison["attempt_a"] == attempt.id and comparison["attempt_b"] == pressure.id
     assert any(row["metric"] == "content.clarity" and row["delta"] == 0 for row in comparison["rows"])
+
+
+@pytest.mark.parametrize("failure", ["rate_limited", "provider_unavailable", "invalid_response"])
+def test_timed_round_survives_unavailable_question_provider(practice_db, monkeypatch, failure):
+    from app.agents.llm_client import LLMError
+    from app.api.rest.sessions import advance
+    from app.schemas.api import AdvanceBody
+    from app.orchestration.orchestrator import store_analysis_bundle, create_attempt
+    db, learner, practice, attempt = practice_db
+    store_analysis_bundle(db, practice, attempt, fixture_bundle(attempt))
+    generation = Mock(side_effect=LLMError(failure, "questions"))
+    monkeypatch.setattr("app.orchestration.orchestrator.render_prompt", generation)
+    body = AdvanceBody(from_phase="baseline_analyzed", baseline_attempt_id=attempt.id)
+    for _ in range(2):
+        result = advance(practice.id, body, db, learner)
+        assert result["phase"] == "pressure_prompt"
+        action = result["current_action"]
+        assert action["question_spec"]["prompt_text"] == attempt.prompt
+        assert action["pressure_spec"]["time_limit_sec"] == 20
+        assert "answer_rubric" not in action and "reference_answer" not in action["question_spec"]
+    assert generation.call_count == 1
+    advance(practice.id, AdvanceBody(from_phase="pressure_prompt"), db, learner)
+    pressure = create_attempt(db, practice, "pressure")
+    assert json.loads(pressure.pressure_spec_json)["answer_rubric"] == json.loads(attempt.pressure_spec_json)["answer_rubric"]
+
+
+def test_review_retry_is_scoped_and_does_not_duplicate_measurements(practice_db, monkeypatch):
+    from app.api.rest.attempts import retry_review
+    from app.agents.llm_client import LLMError
+    from app.models import ProfileSnapshot, AttemptMetrics, LearnerDimensionScore
+    from app.orchestration.orchestrator import store_analysis_bundle
+    from fastapi import HTTPException
+    db, learner, practice, attempt = practice_db
+    bundle = fixture_bundle(attempt)
+    review = {name: {"score": .75, "proof": bundle.transcript.text, "reason": "Review", "fix": "Suggestion"}
+              for name in ["correctness", "relevance", "specificity", "coverage", "structure", "clarity"]}
+    provider = Mock(side_effect=[LLMError("rate_limited", "answers", 10), review])
+    monkeypatch.setattr("app.services.interview_result.review_answer", provider)
+    store_analysis_bundle(db, practice, attempt, bundle)
+    assert bundle.provenance["review_error"] == "rate_limited" and bundle.fused.structure is None
+    with pytest.raises(HTTPException) as denied:
+        retry_review(practice.id, attempt.id, db, SimpleNamespace(id="other"))
+    assert denied.value.status_code == 404
+    for _ in range(2):
+        verified = retry_review(practice.id, attempt.id, db, learner)
+        assert "review_error" not in verified["provenance"]
+        assert verified["acoustic"] == bundle.acoustic.model_dump()
+        assert verified["content"]["review"] == review
+    assert provider.call_count == 2
+    assert practice.phase == "baseline_analyzed"
+    assert json.loads(practice.baseline.vector_json)["structure"] == .75
+    assert db.query(ProfileSnapshot).count() == db.query(AttemptMetrics).count() == 1
+    assert json.loads(db.query(ProfileSnapshot).one().payload_json)["fused"]["structure"] == .75
+    assert db.query(LearnerDimensionScore).filter_by(dimension="structure").one().n == 1
 
 
 def test_failed_submission_leaves_attempt_retryable(aws, practice_db):

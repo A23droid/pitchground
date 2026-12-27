@@ -38,6 +38,11 @@ export function captionLanguage(language?: string) {
   return "en-IN";
 }
 
+// Display only. Evidence and timing always refer to the untouched transcript.
+export function readableTranscript(text: string) {
+  return text.replace(/\p{L}{2}[.!?](?=[A-Z])|[।॥](?=\S)/gu, "$& ");
+}
+
 export function isFiller(word: string) {
   return /^(?:u+h*m+|[uae]+h+|e+r+m*|h+m+|m{2,}|अं+|उम+|आह+|हम्म+|अह+|അം+|ആഹ്|ഉം+)$/iu.test(word);
 }

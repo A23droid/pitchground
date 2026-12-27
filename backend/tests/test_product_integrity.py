@@ -182,6 +182,28 @@ def test_actual_silent_audio_has_no_speech(tmp_path):
     assert signals.response_latency_sec is None
 
 
+def test_hand_movement_requires_matching_image_evidence():
+    import numpy as np
+    from app.ml.vision import _hand_displacement
+    before = np.arange(64 * 64, dtype=np.uint8).reshape(64, 64)
+    prior = np.array([[x, y] for x in range(10, 38, 4) for y in (12, 24, 36)]) / 64
+    tracked = prior + [3 / 64, 0]
+    assert _hand_displacement(before, before, prior, tracked) == 0
+    assert _hand_displacement(before, np.roll(before, 3, axis=1), prior, tracked) == pytest.approx(3 / 64)
+    assert _hand_displacement(None, before, prior, tracked) is None
+
+
+def test_pose_shoulders_must_be_visible_below_the_face():
+    from types import SimpleNamespace
+    from app.ml.vision import _shoulders_in_view
+    def point(x, y):
+        return SimpleNamespace(x=x, y=y, visibility=1, presence=1)
+    face = {1: point(.5,.4), 33: point(.4,.3), 263: point(.6,.3)}
+    assert _shoulders_in_view([point(.2,.6), point(.8,.6)], face)
+    assert not _shoulders_in_view([point(.48,.3), point(.51,.5)], face)
+    assert not _shoulders_in_view([point(.2,.7), point(1.1,.7)], face)
+
+
 def test_vision_no_subject_returns_unavailable(tmp_path):
     import cv2
     import numpy as np

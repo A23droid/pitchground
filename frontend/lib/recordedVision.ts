@@ -15,7 +15,7 @@ type Point = { x: number; y: number; visibility?: number; presence?: number };
 type Detection = {
   face?: Record<number, Point>;
   shoulders?: Point[];
-  hands?: { points: Point[]; side?: { categoryName: string; score: number } }[];
+  hands?: { points: Point[]; side?: { categoryName: string; score: number }; moving: boolean | null }[];
 };
 type Sample = Detection & { time: number };
 
@@ -62,8 +62,11 @@ export function measureCamera(samples: Sample[]): CameraMetrics | null {
     const elapsed = time - lastTime;
     const adjacent = elapsed >= 0.1 && elapsed <= 0.3;
     lastTime = time;
-    if (shoulders?.length === 2 && shoulders.every(p => visible(p) && p.visibility !== undefined &&
-      p.visibility > 0.5 && (p.presence === undefined || p.presence > 0.5)) && distance(shoulders[0], shoulders[1]) > 0) {
+    const shoulderSpan = shoulders?.length === 2 ? Math.abs(shoulders[0].x - shoulders[1].x) : 0;
+    const belowFace = !face || ([face[1], face[33], face[263]].every(visible) &&
+      shoulders?.every(p => p.y > face[1].y) && shoulderSpan > Math.abs(face[33].x - face[263].x));
+    if (belowFace && shoulderSpan > 0 && shoulders?.every(p => visible(p) && p.visibility !== undefined &&
+      p.visibility > 0.5 && (p.presence === undefined || p.presence > 0.5))) {
       poseFrames++;
       if (adjacent && previousShoulders) {
         const delta = (distance(shoulders[0], previousShoulders[0]) + distance(shoulders[1], previousShoulders[1])) / 2;
@@ -77,12 +80,15 @@ export function measureCamera(samples: Sample[]): CameraMetrics | null {
     } else previousShoulders = undefined;
 
     const current = new Map<string, Point[]>();
-    for (const { points, side } of hands ?? []) {
+    for (const { points, side, moving } of hands ?? []) {
       if (!side || !(side.score >= 0.6) || !side.categoryName || points.length !== 21 || !points.every(visible)) continue;
       if (current.has(side.categoryName)) continue;
       current.set(side.categoryName, points);
       const prior = previousHands.get(side.categoryName);
-      if (adjacent && prior) handMotion.push(average(points.map((p, i) => distance(p, prior[i]))) * 0.2 / elapsed);
+      if (adjacent && prior && moving != null) {
+        const matched = moving ? points : prior;
+        handMotion.push(average(matched.map((p, i) => distance(p, prior[i]))) * 0.2 / elapsed);
+      }
     }
     if (current.size) handFrames++;
     previousHands = current;

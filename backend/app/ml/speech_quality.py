@@ -9,10 +9,28 @@ from app.ml.types import Transcript
 
 SPEECH_PIPELINE_VERSION = "multilingual-verbatim-v2"
 
+# Whisper can emit "table.A" in the text while the word alignment is
+# ["table", ".A"]. Count the boundary without editing the recorded transcript.
+# Leave decimals, dotted initials and lower-case domains intact.
+_JOINED_SENTENCE = re.compile(r"(?<=[^\W\d_][^\W\d_][.!?])(?=[A-Z])|(?<=[।॥])(?=\S)")
+
+
+def transcript_spans(text: str) -> list[tuple[int, int]]:
+    """Word boundaries in the original string, including joined sentences."""
+    spans = []
+    for token in re.finditer(r"\S+", text):
+        start = token.start()
+        for boundary in _JOINED_SENTENCE.finditer(text, start, token.end()):
+            spans.append((start, boundary.start()))
+            start = boundary.start()
+        spans.append((start, token.end()))
+    return spans
+
 
 def lexical_words(text: str) -> list[str]:
     # Keep Devanagari combining marks intact; punctuation is not a spoken word.
-    return [part for part in text.split() if any(unicodedata.category(c)[0] in "LN" for c in part)]
+    return [text[start:end] for start, end in transcript_spans(text)
+            if any(unicodedata.category(c)[0] in "LN" for c in text[start:end])]
 
 
 def validate_transcript(transcript: Transcript, duration_sec: float | None = None) -> None:

@@ -1,4 +1,5 @@
 import type { AttemptAnalysis, Criterion, DiagnosisMetricDelta, FailureDiagnosis, TargetedChallenge } from "@/lib/types";
+import { readableTranscript } from "@/lib/liveCaptions";
 
 type Data = Record<string, unknown>;
 const object = (value: unknown): Data => value && typeof value === "object" && !Array.isArray(value) ? value as Data : {};
@@ -16,6 +17,11 @@ export function signalBundleToAttemptAnalysis(value: unknown, attemptId: string)
   const scores=Object.values(fused).filter((v): v is number => number(v)!==null);
   if (!scores.length) throw new Error("No measured dimensions are available.");
   const transcript=object(bundle.transcript);
+  // Keep the original text for proof validation. Only correct ASR spacing in the mapped copy.
+  const original = text(transcript.text);
+  const wordTimestamps = Array.isArray(transcript.words) ? transcript.words.map(word => ({
+    ...word, word: readableTranscript(word.word.trim()).replace(/^[.!?।॥](?=\p{L})/u, ""),
+  })) : [];
   const provenance=object(bundle.provenance), timing=object(provenance.speech_timing);
   const languageEvidence=object(provenance.language_evidence);
   const review=object(content.review), feedback: NonNullable<AttemptAnalysis["feedback"]> = {};
@@ -23,8 +29,8 @@ export function signalBundleToAttemptAnalysis(value: unknown, attemptId: string)
   for (const key of criteria) {
     const item=object(review[key]);
     const reason=text(item.reason), proof=text(item.proof), fix=text(item.fix);
-    if (reason && proof && fix && text(transcript.text)?.includes(proof) && item.score === content[key]) {
-      feedback[key]={reason, proof, fix};
+    if (reason && proof && fix && original?.includes(proof) && item.score === content[key]) {
+      feedback[key]={reason, proof: readableTranscript(proof), fix};
     }
   }
   const primary=text(language.primary);
@@ -56,7 +62,7 @@ export function signalBundleToAttemptAnalysis(value: unknown, attemptId: string)
     overallScore:Math.round(scores.reduce((a,b)=>a+b,0)/scores.length*100),
     structureAvailable:number(fused.structure)!==null,contentAvailable:content.validation_status==="llm_reviewed",
     visualAvailable:quality.video_ok===true && bundle.visual!==null,
-    transcript:text(transcript.text),wordTimestamps:Array.isArray(transcript.words) ? transcript.words as AttemptAnalysis["wordTimestamps"] : [],
+    transcript:original && readableTranscript(original),wordTimestamps,
     answerFeedback:text(content.feedback),referenceAnswer:text(content.reference_answer),
     improvements:text(content.feedback) ? [String(content.feedback)] : [],
   };

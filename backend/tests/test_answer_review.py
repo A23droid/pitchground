@@ -48,10 +48,24 @@ def provider(service, monkeypatch):
     return client
 
 
+def test_joined_sentences_give_separate_verbatim_evidence(service):
+    raw = "It identifies a row.A foreign key  references another row.For example, a customer."
+    excerpts = service._excerpts(raw)
+    assert list(excerpts.values()) == [
+        "It identifies a row.", "A foreign key  references another row.", "For example, a customer."
+    ]
+    assert "".join(excerpts.values()) == raw
+
+
 def test_exact_proofs_and_server_derived_scores(service, inputs, provider):
     result = service.review_answer(**inputs)
     assert provider.call_count == 1
-    assert provider.call_args.kwargs == {"role": "answers", "temperature": 0.0}
+    assert provider.call_args.kwargs["role"] == "answers"
+    assert provider.call_args.kwargs["temperature"] == 0.0
+    schema = provider.call_args.kwargs["response_schema"]
+    assert schema["additionalProperties"] is False
+    assert schema["$defs"]["_Rating"]["properties"]["proof"]["enum"] == [1, 2]
+    assert schema["$defs"]["_Point"]["properties"]["index"]["enum"] == [1, 2]
     system, data = provider.call_args.args
     request = json.loads(data)
     assert inputs["transcript"] not in system

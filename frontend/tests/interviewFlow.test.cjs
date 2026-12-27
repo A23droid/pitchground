@@ -56,6 +56,42 @@ test("missing or insufficient landmark evidence leaves measurements unavailable"
   assert.equal(vision.measureCamera([]), null);
 });
 
+test("hand tracking distinguishes stationary pixel patches, measured movement and missing frames", () => {
+  const source = readFileSync(join(__dirname, "../public/recorded-vision.worker.js"), "utf8");
+  const match = new Function("self", source + "\nreturn matchHand;")({});
+  const frame = offset => ({ width: 64, height: 64,
+    data: Uint8Array.from({ length: 64 * 64 * 4 }, (_, i) => (Math.floor(i / 4) - offset) & 255) });
+  const points = offset => Array.from({ length: 21 }, (_, i) => ({
+    x: (10 + (i % 7) * 4 + offset) / 64, y: (12 + Math.floor(i / 7) * 12) / 64,
+  }));
+  assert.equal(match(frame(0), frame(0), points(0), points(3)), false);
+  assert.equal(match(frame(0), frame(3), points(0), points(3)), true);
+  assert.equal(match(null, frame(3), points(0), points(3)), null);
+});
+
+test("mapped transcript keeps word timings and the stored answer intact", () => {
+  const { mapper } = services([]);
+  const sample = {
+    quality: { audio_ok: true }, fused: { fluency: .66 }, acoustic: { wpm: 130 },
+    transcript: { text: "A table.A key.", words: [{ word: ".A", start_sec: 2, end_sec: 2.2 }] },
+  };
+  const result = mapper.signalBundleToAttemptAnalysis(sample, "round");
+  assert.equal(result.transcript, "A table. A key.");
+  assert.deepEqual(result.wordTimestamps, [{ word: "A", start_sec: 2, end_sec: 2.2 }]);
+  assert.equal(sample.transcript.text, "A table.A key.");
+  assert.equal(sample.transcript.words[0].word, ".A");
+});
+
+test("retrying a review only posts to the existing saved attempt", async () => {
+  const { analysis, requests } = services([{ body: {
+    quality: { audio_ok: true }, fused: { fluency: .66 }, acoustic: { wpm: 130 },
+    content: { validation_status: "llm_reviewed", clarity: .75 },
+  } }]);
+  const result = await analysis.retryAnswerReview("session", "round");
+  assert.equal(result.communication.clarity, 75);
+  assert.deepEqual(requests, [["POST", "/v1/sessions/session/attempts/round/review"]]);
+});
+
 test("resume after a transient service error keeps polling the existing attempt", async () => {
   const { session, requests } = services([
     { status: 503, body: { detail: "Restarting" } },

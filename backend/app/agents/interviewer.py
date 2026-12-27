@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pydantic import BaseModel, Field, ValidationError
-from app.agents.llm_client import chat_json
+from app.agents.llm_client import LLMError, chat_json
 
 class GeneratedQuestion(BaseModel):
     prompt_text: str = Field(min_length=10, max_length=2000)
@@ -29,6 +29,6 @@ def render_prompt(topic: str, language: str = "English", role: str = "baseline",
         question = GeneratedQuestion.model_validate(out)
         if any(not point.strip() for point in question.key_points):
             raise ValueError("Empty answer criterion")
-    except (ValidationError, ValueError) as exc:
-        raise RuntimeError("Question generation is unavailable. Check the configured Groq service and retry.") from exc
+    except (ValidationError, ValueError):
+        raise LLMError("invalid_response", "questions") from None
     return {**question.model_dump(), "language": language, "question_bank_id": ""}

@@ -29,6 +29,28 @@ def _bundle(transcript):
     )
 
 
+def test_joined_whisper_sentences_keep_their_observed_boundaries():
+    from app.ml.speech_quality import lexical_words
+    raw = "Um, table.A foreign key.For example, NASA."
+    values = ["Um,", "table", ".A", "foreign", "key", ".For", "example,", "NASA."]
+    transcript = _transcript([(w, i, i + .8) for i, w in enumerate(values)])
+    transcript.text = raw
+    bundle = _bundle(transcript)
+    bundle.quality.warnings = ["no_video", "word_timing_incomplete"]
+    bundle.acoustic.filler_detection = {"status": "complete"}
+    bundle.acoustic.filler_count = 1
+    finalize_speech_metrics(bundle, "en")
+    assert bundle.transcript.text == raw
+    assert bundle.provenance["speech_timing"]["status"] == "complete"
+    assert bundle.acoustic.word_count == 8
+    assert bundle.quality.warnings == ["no_video"]
+    assert bundle.acoustic.filler_rate == 12.5
+    assert len(lexical_words("U.S.A. example.com 1.23")) == 3
+    assert len(lexical_words("है।फिर")) == 2
+    transcript.text += " missing"
+    assert finalize_speech_metrics(_bundle(transcript)).provenance["speech_timing"]["status"] == "partial"
+
+
 def test_first_onset_to_last_offset_excludes_preroll_tail_and_filled_gaps():
     transcript = _transcript([("hello", 2, 2.4), ("there", 3, 3.5), ("friend", 4.6, 5), ("again", 6, 7)])
     bundle = _bundle(transcript)

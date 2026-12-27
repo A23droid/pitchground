@@ -80,8 +80,27 @@ async def _emit(session: SessionModel, event_type: str, payload: dict) -> None:
 
 
 def build_prompt_action(db: Session, session: SessionModel, role: str) -> dict:
-    rendered = render_prompt(session.topic, language=session.language, role=role,
-                             mode=session.mode, audience=session.audience, difficulty=session.difficulty)
+    try:
+        rendered = render_prompt(session.topic, language=session.language, role=role,
+                                 mode=session.mode, audience=session.audience, difficulty=session.difficulty)
+    except LLMError as exc:
+        if (session.mode != "interview" or role != "pressure"
+                or exc.code not in {"rate_limited", "invalid_response", "provider_unavailable"}):
+            raise
+        # Preserve a meaningful timed challenge during a provider outage. Reuse
+        # the learner's completed baseline question and its exact saved rubric.
+        base = _scored_rounds(session).get("baseline")
+        if not base or not base.prompt.strip():
+            raise
+        rubric = json.loads(base.pressure_spec_json or "{}").get("answer_rubric") or {}
+        points = rubric.get("key_points")
+        reference = rubric.get("reference_answer")
+        if (not isinstance(reference, str) or not reference.strip() or not isinstance(points, list)
+                or not points or not all(isinstance(p, str) and p.strip() for p in points)):
+            raise
+        rendered = {"prompt_text": base.prompt, "language": session.language,
+                    "key_points": points, "reference_answer": reference}
+        _event(db, session, "pressure_reused_baseline", {"attempt_id": base.id, "reason": exc.code})
     pressure = {
         "time_limit_sec": 20 if role != "baseline" else None,
         "interruption": False,
@@ -261,6 +280,7 @@ def analyze_attempt_job(session_id: str, attempt_id: str) -> None:
             question_key_points=key_points,
             question_prompt=attempt.prompt,
             reference_answer=rubric.get("reference_answer", ""),
+            defer_answer_review=session.mode == "interview",
             skip_vision=not bool(attempt.video_path),
             role=attempt.role,  # type: ignore[arg-type]
         )
@@ -401,6 +421,53 @@ def run_comparison_pipeline(db: Session, session: SessionModel) -> None:
     db.commit()
 
 
+def _save_round_evidence(db: Session, session: SessionModel, attempt: Attempt, bundle: SignalBundle) -> None:
+    if attempt.role == "baseline":
+        snapshot = json.dumps(baseline_vector(bundle))
+        if session.baseline:
+            session.baseline.vector_json = snapshot
+        else:
+            db.add(Baseline(session_id=session.id, vector_json=snapshot))
+    elif attempt.role == "pressure":
+        base = _scored_rounds(session).get("baseline")
+        if not base:
+            return
+        comparison = compare_attempts(SignalBundle.model_validate_json(base.metrics.signal_bundle_json), bundle, [
+            "content.correctness", "content.relevance", "content.specificity", "content.coverage",
+            "content.clarity", "fused.structure", "fused.fluency", "acoustic.wpm",
+            "acoustic.pause_ratio", "acoustic.filler_rate", "acoustic.response_latency_sec",
+            "language.primary_ratio", "visual.gaze_away", "visual.posture_stability", "visual.gesture_energy",
+        ])
+        name = "baseline_pressure_comparison"
+        prior = next((e for e in session.events if e.event_type == name
+                      and json.loads(e.payload_json).get("attempt_b") == attempt.id), None)
+        if prior:
+            prior.payload_json = json.dumps(comparison)
+        else:
+            _event(db, session, name, comparison)
+
+
+def retry_interview_review(db: Session, session: SessionModel, attempt: Attempt) -> SignalBundle:
+    """Complete a missing review without resubmitting the recording or advancing a phase."""
+    from app.services.interview_result import finalize_interview
+    from app.services.verified_metrics import verified_bundle
+    bundle = verified_bundle(attempt.metrics)
+    if (session.mode != "interview" or attempt.role not in {"baseline", "pressure"}
+            or session.phase != f"{attempt.role}_analyzed" or _scored_rounds(session).get(attempt.role) != attempt
+            or not bundle or bundle.attempt_id != attempt.id or not bundle.provenance.get("interview_version")):
+        raise ValueError("Only the current recorded interview answer can be reviewed.")
+    if bundle.content and bundle.content.validation_status == "llm_reviewed" and bundle.content.review:
+        return bundle
+    if bundle.provenance.get("review_error") not in {"invalid_response", "rate_limited", "provider_unavailable"}:
+        raise ValueError("This recording has no retryable review.")
+    finalize_interview(db, session, attempt, bundle, retry=True)
+    attempt.metrics.signal_bundle_json = bundle.model_dump_json()
+    _save_round_evidence(db, session, attempt, bundle)
+    update_from_bundle(db, session.learner_id, bundle, new_attempt=False)
+    db.commit()
+    return bundle
+
+
 def store_analysis_bundle(db: Session, session: SessionModel, attempt: Attempt, bundle: SignalBundle) -> None:
     """Persist either execution mode through the same state and scoring transitions."""
     transcript = bundle.transcript
@@ -431,28 +498,10 @@ def store_analysis_bundle(db: Session, session: SessionModel, attempt: Attempt, 
     else:
         attempt.metrics = AttemptMetrics(signal_bundle_json=bundle.model_dump_json())
 
-    if attempt.role == "baseline":
-        vec = baseline_vector(bundle)
-        if session.baseline:
-            session.baseline.vector_json = json.dumps(vec)
-        else:
-            db.add(Baseline(session_id=session.id, vector_json=json.dumps(vec)))
-        if session.phase == "baseline_recording":
-            session.phase = "baseline_analyzed"
-            _set_action(session, {"type": "wait_analysis", "ui_hints": {"show_timer": False, "show_evidence": True}})
-
-    if attempt.role == "pressure" and session.phase == "pressure_recording":
-        base = _scored_rounds(session).get("baseline")
-        if base:
-            base_bundle = SignalBundle.model_validate_json(base.metrics.signal_bundle_json)
-            comparison = compare_attempts(base_bundle, bundle, [
-                "content.correctness", "content.relevance", "content.specificity", "content.coverage",
-                "content.clarity", "fused.structure", "fused.fluency", "acoustic.wpm",
-                "acoustic.pause_ratio", "acoustic.filler_rate", "acoustic.response_latency_sec",
-                "language.primary_ratio", "visual.gaze_away", "visual.posture_stability", "visual.gesture_energy",
-            ])
-            _event(db, session, "baseline_pressure_comparison", comparison)
-        session.phase = "pressure_analyzed"
+    if attempt.role == "baseline" or (attempt.role == "pressure" and session.phase == "pressure_recording"):
+        _save_round_evidence(db, session, attempt, bundle)
+    if attempt.role in ("baseline", "pressure") and session.phase == f"{attempt.role}_recording":
+        session.phase = f"{attempt.role}_analyzed"
         _set_action(session, {"type": "wait_analysis", "ui_hints": {"show_timer": False, "show_evidence": True}})
 
     if attempt.role == "retry" and session.phase == "retry_recording":

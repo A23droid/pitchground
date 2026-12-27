@@ -45,9 +45,16 @@ class RealAnalyzer(AttemptAnalyzerProtocol):
             return SignalBundle(attempt_id=media.attempt_id,transcript=transcript,acoustic=acoustic,
                 language=language,visual=visual,fused=FusedDimensions(),
                 quality=QualityFlags(audio_ok=False,video_ok=visual is not None,warnings=warnings+["no_usable_speech"]),provenance=provenance)
-        content=self.content.validate_answer(transcript.text,config.question_prompt,config.question_key_points,config.reference_answer,transcript.language)
-        if content is None:
-            raise LLMError("invalid_response", "answers")
+        # An interview receives its evidence-checked review at storage time.
+        # A second, discarded LLM request can exhaust the provider quota and
+        # prevent otherwise valid speech measurements from reaching the API.
+        content = None
+        if not config.defer_answer_review:
+            content = self.content.validate_answer(transcript.text, config.question_prompt,
+                                                   config.question_key_points, config.reference_answer,
+                                                   transcript.language)
+            if content is None:
+                raise LLMError("invalid_response", "answers")
         fluency=fluency_score(acoustic.wpm, acoustic.pause_ratio, filler_rate, policy)
         # Retain only observed terms. Natural stillness and absent hands are not failures.
         composure=max(0,1-acoustic.energy_var/policy["energy_variability_reference"])

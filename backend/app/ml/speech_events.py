@@ -11,7 +11,7 @@ from app.ml.types import FillerEvent, PauseEvent, SignalBundle, Transcript
 
 MIN_PAUSE_SEC = 0.5  # Same minimum inter-speech silence as the recording VAD.
 LONG_PAUSE_SEC = 0.7  # Match the existing acoustic silence-burst definition.
-ALIGNMENT_VERSION = "timed-hesitations-v2"
+ALIGNMENT_VERSION = "timed-hesitations-v3"
 
 
 def _words(transcript: Transcript):
@@ -133,7 +133,11 @@ def finalize_speech_metrics(bundle: SignalBundle, target_hint: str | None = None
     for name, value in timing.items():
         setattr(acoustic, name, value)
     bundle.provenance["speech_timing"] = evidence
-    if not timing and "word_timing_incomplete" not in bundle.quality.warnings:
+    if timing:
+        bundle.quality.warnings = [w for w in bundle.quality.warnings if w != "word_timing_incomplete"]
+        if acoustic.filler_detection.get("status") == "complete" and acoustic.filler_count is not None:
+            acoustic.filler_rate = round(acoustic.filler_count * 100 / acoustic.word_count, 2)
+    elif "word_timing_incomplete" not in bundle.quality.warnings:
         bundle.quality.warnings.append("word_timing_incomplete")
     bundle.language, bundle.provenance["language_evidence"] = language_evidence(
         bundle.transcript, target_hint, evidence["span_sec"])

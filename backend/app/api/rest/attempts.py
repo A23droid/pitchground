@@ -117,6 +117,23 @@ def complete_attempt(
     return {"attempt_id": attempt_id, "analysis_status": "queued"}
 
 
+@router.post("/{attempt_id}/review")
+def retry_review(session_id: str, attempt_id: str, db: Session = Depends(get_db),
+                 learner: Learner = Depends(get_current_learner)):
+    from app.orchestration.orchestrator import retry_interview_review
+    session = db.query(SessionModel).filter_by(id=session_id, learner_id=learner.id).with_for_update().one_or_none()
+    if not session:
+        raise HTTPException(404, "Session not found")
+    attempt = db.query(Attempt).filter_by(id=attempt_id, session_id=session_id).with_for_update().one_or_none()
+    if not attempt:
+        raise HTTPException(404, "Attempt not found")
+    try:
+        return retry_interview_review(db, session, attempt).model_dump()
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, "This saved response cannot be reviewed again.") from exc
+
+
 @router.get("/{attempt_id}")
 def get_attempt(
     session_id: str,

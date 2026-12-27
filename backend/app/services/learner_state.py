@@ -12,7 +12,7 @@ from app.models import LearnerDimensionScore, ProfileSnapshot
 DIMS = ["fluency", "composure", "presence", "structure", "language_stability", "content"]
 
 
-def update_from_bundle(db: Session, learner_id: str, bundle: SignalBundle) -> None:
+def update_from_bundle(db: Session, learner_id: str, bundle: SignalBundle, *, new_attempt: bool = True) -> None:
     from app.models import Attempt, Session as SessionModel
     from app.services.verified_metrics import verified_bundle
     db.flush()
@@ -33,5 +33,13 @@ def update_from_bundle(db: Session, learner_id: str, bundle: SignalBundle) -> No
         "attempt_id": bundle.attempt_id,
         "at": datetime.now(timezone.utc).isoformat(),
     }
-    db.add(ProfileSnapshot(learner_id=learner_id, payload_json=json.dumps(snap)))
+    if new_attempt:
+        db.add(ProfileSnapshot(learner_id=learner_id, payload_json=json.dumps(snap)))
+    else:
+        for snapshot in db.query(ProfileSnapshot).filter_by(learner_id=learner_id):
+            original = json.loads(snapshot.payload_json)
+            if original.get("attempt_id") == bundle.attempt_id:
+                snap["at"] = original.get("at", snap["at"])
+                snapshot.payload_json = json.dumps(snap)
+                break
     db.flush()

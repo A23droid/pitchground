@@ -40,6 +40,13 @@ function words(transcript, isFinal = false) {
   return { 0: { transcript }, isFinal };
 }
 
+test("joined sentences display legibly without breaking initials, domains or numbers", () => {
+  const { readableTranscript } = browser();
+  assert.equal(readableTranscript("table.A key.For  example."), "table. A key. For  example.");
+  assert.equal(readableTranscript("U.S.A. example.com 1.23"), "U.S.A. example.com 1.23");
+  assert.equal(readableTranscript("है।फिर"), "है। फिर");
+});
+
 test("recognizer follows the selected language and replaces provisional words without duplicating them", () => {
   const b = browser();
   const stop = b.start();

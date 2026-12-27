@@ -1,5 +1,5 @@
 import type { AttemptAnalysis, DiagnosisMetricDelta, FailureDiagnosis } from "@/lib/types";
-import { authFetch } from "@/lib/api";
+import { authFetch, authJson } from "@/lib/api";
 import {
   completeAttempt,
   getAttempt,
@@ -53,6 +53,13 @@ function mapRecordedResult(saved: { metrics: unknown; video_recorded?: boolean }
   result.cameraPending = result.videoRecorded && [result.visual.gaze, result.visual.posture,
     result.visual.handGestureScore].some(n => n == null);
   return result;
+}
+
+export async function retryAnswerReview(sessionId: string, attemptId: string): Promise<AttemptAnalysis> {
+  const metrics = await authJson<unknown>(`/v1/sessions/${sessionId}/attempts/${attemptId}/review`, {
+    method: "POST", signal: AbortSignal.timeout(110000),
+  });
+  return signalBundleToAttemptAnalysis(metrics, attemptId);
 }
 
 export async function analyzeInterviewAttempt(opts: {

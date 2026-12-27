@@ -18,7 +18,8 @@ def submit_attempt(db, session, attempt):
     hint = metadata.get("language") or {"Hindi": "hi", "English": "en", "Malayalam": "ml", "Mixed": "auto"}.get(session.language, "auto")
     config = AnalysisConfig(practice_language=hint, question_key_points=rubric.get("key_points", []),
         question_prompt=attempt.prompt, reference_answer=rubric.get("reference_answer", ""),
-        skip_vision=not bool(attempt.video_path), role=attempt.role)
+        skip_vision=not bool(attempt.video_path), role=attempt.role,
+        defer_answer_review=session.mode == "interview")
     downloads = []
     try:
         paths = {}

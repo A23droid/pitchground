@@ -1,6 +1,7 @@
 """Regression coverage for the profile collections consumed by Vercel."""
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -10,20 +11,35 @@ from unittest.mock import MagicMock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.api.rest.learners import profile
+from app.db import Base
+from app.models import Attempt, AttemptMetrics, Learner, Session as Practice
 from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 
 class DashboardProfileContractTests(unittest.TestCase):
-    def make_profile(self, dimensions=None, sessions=None):
-        learner = SimpleNamespace(id="learner-1", display_name="Test learner", practice_language="hi")
-        db = MagicMock()
-        db.get.return_value = learner
-        dims_query, snapshot_query, sessions_query = MagicMock(), MagicMock(), MagicMock()
-        dims_query.filter.return_value.all.return_value = dimensions or []
-        snapshot_query.filter.return_value.order_by.return_value.first.return_value = None
-        sessions_query.filter.return_value.order_by.return_value.limit.return_value.all.return_value = sessions or []
-        db.query.side_effect = [dims_query, snapshot_query, sessions_query]
-        return profile(learner.id, db=db, current=learner)
+    def make_profile(self, structures=()):
+        # The profile now reads verified attempt bundles, not legacy summary rows.
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            learner = Learner(email="profile@example.invalid", display_name="Test learner")
+            db.add(learner)
+            for index, structure in enumerate(structures):
+                session = Practice(learner=learner, topic="Gardening", mode="impromptu", phase="completed")
+                attempt = Attempt(id=str(index), session=session, role="baseline", analysis_status="complete")
+                attempt.metrics = AttemptMetrics(signal_bundle_json=json.dumps({
+                    "attempt_id": attempt.id, "quality": {"audio_ok": True},
+                    "provenance": {"source": "recorded_media"}, "language": {},
+                    "transcript": {"text": "Plants use their roots to take up water from the soil."},
+                    "acoustic": {"duration_sec": 6, "speech_duration_sec": 5, "wpm": 110},
+                    "fused": {"structure": structure, "fluency": .8},
+                }))
+                db.add(attempt)
+            db.commit()
+            return profile(learner.id, db=db, current=learner)
 
     def test_new_learner_has_all_collections_used_by_deployed_frontend(self):
         result = self.make_profile()
@@ -33,11 +49,12 @@ class DashboardProfileContractTests(unittest.TestCase):
         self.assertIsNone(result["latest_snapshot"])
 
     def test_recorded_dimensions_survive_without_fabricated_history(self):
-        dimension = SimpleNamespace(dimension="structure", score=72.0, n=2, updated_at=None)
-        result = self.make_profile(dimensions=[dimension])
-        self.assertEqual(result["dimensions"][0]["score"], 72.0)
-        self.assertEqual(result["dimensions"][0]["n"], 2)
-        for key in ("pressure_drops", "language_scores", "progress"):
+        result = self.make_profile([.64, .80])
+        structure = next(d for d in result["dimensions"] if d["id"] == "structure")
+        self.assertEqual(structure["score"], 72.0)
+        self.assertEqual(structure["n"], 2)
+        self.assertEqual([p["structure"] for p in result["progress"]], [64, 80])
+        for key in ("pressure_drops", "language_scores"):
             self.assertEqual(result[key], [])
 
     def test_another_learners_profile_remains_forbidden(self):

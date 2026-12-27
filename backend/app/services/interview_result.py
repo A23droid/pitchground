@@ -43,7 +43,8 @@ def _review(db, session, attempt, rubric, transcript):
     return review, fingerprint
 
 
-def finalize_interview(db: Session, session: Practice, attempt: Attempt, bundle: SignalBundle) -> None:
+def finalize_interview(db: Session, session: Practice, attempt: Attempt, bundle: SignalBundle,
+                       *, retry: bool = False) -> None:
     if not is_sufficient(bundle.transcript.text):
         raise ShortResponse(SHORT)
     hint = {"English": "en", "Malayalam": "ml", "Hindi": "hi"}.get(session.language, "auto")
@@ -55,9 +56,12 @@ def finalize_interview(db: Session, session: Practice, attempt: Attempt, bundle:
     try:
         review, fingerprint = _review(db, session, attempt, rubric, bundle.transcript)
     except (AnswerReviewUnavailable, LLMError) as exc:
+        if retry:
+            raise
         bundle.content = ContentSignals(validation_status="unavailable")
         bundle.provenance["review_error"] = exc.code
         return
+    bundle.provenance.pop("review_error", None)
     bundle.provenance["review_input"] = fingerprint
     values = {name: review[name]["score"] for name in (
         "correctness", "relevance", "specificity", "coverage", "structure", "clarity")}

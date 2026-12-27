@@ -11,6 +11,43 @@ from app.storage.media import resolve_local_path
 
 logger = logging.getLogger(__name__)
 
+
+def _visible(points):
+    return all(0 <= point.x < 1 and 0 <= point.y < 1 for point in points)
+
+
+def _shoulders_in_view(pair, face):
+    if not _visible(pair) or any(p.visibility is None or p.visibility <= .5
+                                 or (p.presence is not None and p.presence <= .5) for p in pair):
+        return False
+    # A pose prediction on top of the face is not an observable shoulder line.
+    span = abs(pair[0].x - pair[1].x)
+    if face:
+        return min(p.y for p in pair) > face[1].y and span > abs(face[33].x - face[263].x)
+    return span > 0
+
+
+def _hand_displacement(before, after, prior, points):
+    """Choose the better pixel match between a stationary hand and tracked motion."""
+    if before is None or before.shape != after.shape:
+        return None
+    height, width = after.shape
+    fixed = moved = count = 0
+    # Compare the same 5x5 neighborhoods in both frames. Tracking noise alone
+    # can move all 21 predictions, even for an entirely stationary hand.
+    for (x, y), (u, v) in zip((prior * [width, height]).astype(int), (points * [width, height]).astype(int)):
+        if min(x, u) < 2 or min(y, v) < 2 or max(x, u) >= width - 2 or max(y, v) >= height - 2:
+            continue
+        original = before[y-2:y+3, x-2:x+3].astype(np.int16)
+        fixed += np.abs(original - after[y-2:y+3, x-2:x+3]).sum()
+        moved += np.abs(original - after[v-2:v+3, u-2:u+3]).sum()
+        count += 1
+    if count * 2 < len(points):
+        return None
+    matched = points if moved < fixed else prior
+    return float(np.linalg.norm(matched - prior, axis=1).mean())
+
+
 class VisionExtractor:
     """Measure face/iris, upper-body and hand landmarks from sampled video frames.
 
@@ -46,7 +83,7 @@ class VisionExtractor:
                 if not np.isfinite(fps) or fps <= 0: return None, None
                 interval = max(1, round(fps / self.sample_fps))
                 gaze, head, body_motion, hand_motion, shoulders = [], [], [], [], []
-                prev_body, prev_hands = None, {}
+                prev_body, prev_hands, prev_gray = None, {}, None
                 blendshape_samples = {}
                 sampled = face_frames = hand_frames = 0
                 idx = 0
@@ -81,7 +118,7 @@ class VisionExtractor:
                             for name,value in shape.items(): blendshape_samples.setdefault(name,[]).append(float(value))
                     if p.pose_landmarks:
                         lm = p.pose_landmarks[0]
-                        if min(lm[11].visibility, lm[12].visibility) > .5:
+                        if _shoulders_in_view(lm[11:13], f.face_landmarks[0] if f.face_landmarks else None):
                             shoulders.append([lm[11].x, lm[11].y, lm[12].x, lm[12].y])
                         indices = [11,12,13,14,15,16]
                         if all(lm[i].visibility>.5 for i in indices):
@@ -92,20 +129,29 @@ class VisionExtractor:
                         else: prev_body = None
                     else: prev_body = None
                     current_hands = {}
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if h.hand_landmarks else None
                     for landmarks, handedness in zip(h.hand_landmarks,h.handedness):
+                        if (not handedness or handedness[0].score < .6 or len(landmarks) != 21
+                                or not _visible(landmarks)):
+                            continue
                         label = handedness[0].category_name
+                        if not label or label in current_hands:
+                            continue
                         points = np.array([[lm.x,lm.y] for lm in landmarks])
                         current_hands[label] = points
                         if label in prev_hands:
-                            hand_motion.append(float(np.linalg.norm(points-prev_hands[label],axis=1).mean()))
+                            motion = _hand_displacement(prev_gray, gray, prev_hands[label], points)
+                            if motion is not None:
+                                hand_motion.append(motion)
                     if current_hands: hand_frames += 1
-                    prev_hands = current_hands
+                    prev_hands, prev_gray = current_hands, gray
                     idx += 1
                 face_covered = face_frames/max(1,sampled) >= .5
                 if not face_covered and not body_motion and not hand_motion:
                     return None, None
                 freeze = float(np.mean(np.array(body_motion)<.003)) if body_motion else None
-                gestures = min(1,float(np.mean(hand_motion))*20) if hand_motion else None
+                gestures = (min(1,float(np.mean(hand_motion))*20)
+                            if len(hand_motion) >= 3 and hand_frames / max(1, sampled) >= .2 else None)
                 facial_tension = None
                 blendshapes = {name:float(np.mean(values)) for name,values in blendshape_samples.items()}
                 # Facial expressions alone cannot establish psychological stress.
